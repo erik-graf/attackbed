@@ -66,7 +66,11 @@ def make_parser() -> argparse.ArgumentParser:
     resume.add_argument("-d", "--debug", action="store_true", help="Stream full Packer and Terragrunt output")
 
     destroy_cmd = commands.add_parser("destroy", help="Destroy a saved run or scenario copies")
-    destroy_cmd.add_argument("target", help="RUN_ID or scenario name")
+    destroy_cmd.add_argument("target", nargs="?", default="latest", help="RUN_ID or scenario (default: latest run)")
+    destroy_cmd.add_argument(
+        "--deployment", type=deployment_name, metavar="ID",
+        help="Destroy one deployment in a saved run",
+    )
     destroy_cmd.add_argument(
         "-c", "--copies", type=positive_int, metavar="N", help="Destroy PREFIX-001 through PREFIX-N"
     )
@@ -90,6 +94,7 @@ def make_parser() -> argparse.ArgumentParser:
         "Examples:",
         "  uv run attackbed deploy core",
         "  uv run attackbed deploy -a -v -p 7",
+        "  uv run attackbed destroy --deployment lab-002",
         "  uv run attackbed destroy RUN_ID -s",
         "",
         "Options by action:",
@@ -131,12 +136,15 @@ def main(argv: Sequence[str] | None = None, root: Path = api.ROOT) -> int:
     elif args.action == "resume":
         api.resume(args.run_id, root=root, debug=args.debug)
     elif args.action == "destroy":
-        if args.target.startswith("run-") and (args.copies is not None or args.prefix != "lab"):
-            parser.error("RUN_ID cannot be combined with --copies or --prefix")
-        if not args.target.startswith("run-") and args.copies is None:
+        saved_run = args.target == "latest" or args.target.startswith("run-")
+        if saved_run and (args.copies is not None or args.prefix != "lab"):
+            parser.error("Saved runs cannot be combined with --copies or --prefix")
+        if args.deployment and not saved_run:
+            parser.error("--deployment requires a saved run")
+        if not saved_run and args.copies is None:
             parser.error("Destroying a scenario requires --copies")
         api.destroy(
-            args.target, copies=args.copies, prefix=args.prefix,
+            args.target, deployment=args.deployment, copies=args.copies, prefix=args.prefix,
             parallel_copies=args.parallel_copies, tofu_parallelism=args.tofu_parallelism,
             delete_states=args.delete_states, root=root, debug=args.debug,
         )

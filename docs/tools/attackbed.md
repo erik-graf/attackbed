@@ -15,6 +15,8 @@ uv run attackbed deploy -a -v -p 7               # All seven attack scenarios in
 uv run attackbed deploy -a -c 2 -I 101           # Two copies of every attack scenario, starting at suffix 101
 uv run attackbed resume                          # Resume latest run
 uv run attackbed resume RUN_ID
+uv run attackbed destroy --deployment lab-002   # Destroy one deployment from the latest run
+uv run attackbed destroy RUN_ID --deployment lab-002  # Select an older run
 uv run attackbed destroy RUN_ID
 uv run attackbed destroy videoserver -c 2
 uv run attackbed destroy RUN_ID -s               # Destroy and delete empty Terraform states
@@ -31,7 +33,8 @@ Top-level `attackbed --help` lists options for all commands; `attackbed ACTION -
 - `-I N, --start-index N`: starting numeric suffix for `-a`; use unused numbers (default: 1, max: 500).
 - `-b, --build` / `-i FILE, --images FILE`: build images first or use a saved image selection (mutually exclusive).
 - `-d, --debug`: stream full Terragrunt output or Packer diagnostics and show tracebacks for operational failures.
-- Deploy and destroy run without confirmation. A run-ID destroy uses saved deployment names; scenario/copies destroy does **not** update a saved run.
+- Deploy and destroy run without confirmation. Destroy defaults to the latest saved run, including when selecting one lab with `--deployment`; specify a RUN_ID for an older run. Without `--deployment`, destroy affects the entire selected run. A run-ID destroy uses saved deployment names; scenario/copies destroy does **not** update a saved run.
+- Individual destroys update `destroyed_deployments` in `run.json`; later run destroys skip these copies, and resume never recreates them.
 - `-s, --delete-states` (destroy only): clean up empty GitLab Terraform states after successful destroy. Without it, states are retained. You can add the flag to an already-destroyed run to clean up later.
 - Resume continues the original action; resuming a `build` never deploys.
 

@@ -131,6 +131,99 @@ def test_state_cleanup_uses_each_scenarios_unit_list(tmp_path: Path) -> None:
     ]
 
 
+def test_destroy_one_deployment_defaults_to_latest_run(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    with patch.object(deploy, "run_deployments", return_value=0) as runner, \
+         patch.object(api, "write_ssh_config"):
+        run = api.deploy("core", copies=3, root=tmp_path, connection=connection())
+        runner.reset_mock()
+        assert cli.main(["destroy", "--deployment", "lab-002"], tmp_path) == 0
+        assert runner.call_args.args[2] == ["lab-002"]
+        job = json.loads((run / "run.json").read_text())
+        assert job["destroyed_deployments"] == ["lab-002"]
+        assert not job.get("destroyed")
+
+        assert cli.main(["destroy", run.name, "--deployment", "lab-001"], tmp_path) == 0
+        assert runner.call_args.args[2] == ["lab-001"]
+        cli.main(["destroy", run.name], tmp_path)
+        assert runner.call_args.args[2] == ["lab-003"]
+
+    job = json.loads((run / "run.json").read_text())
+    assert job["destroyed"] and not job["deployed"]
+    assert set(job["destroyed_deployments"]) == set(job["deployments"])
+
+
+def test_unknown_deployment_cannot_destroy_anything(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    with patch.object(deploy, "run_deployments", return_value=0) as runner, \
+         patch.object(api, "write_ssh_config"):
+        run = api.deploy("core", copies=2, root=tmp_path, connection=connection())
+        runner.reset_mock()
+        with pytest.raises(ValueError, match="Unknown deployment"):
+            api.destroy(run.name, deployment="lab-999", root=tmp_path)
+        runner.assert_not_called()
+    with pytest.raises(SystemExit):
+        cli.main(["destroy", "videoserver", "-c", "2", "--deployment", "lab-002"], tmp_path)
+
+
+def test_partial_destroy_failure_preserves_progress(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    with patch.object(deploy, "run_deployments", return_value=0) as runner, \
+         patch.object(api, "write_ssh_config"):
+        run = api.deploy("core", copies=2, root=tmp_path, connection=connection())
+
+        def fail_after_one(root, units, names, action, *, on_success, **kwargs):
+            on_success("lab-001")
+            return 1
+
+        runner.side_effect = fail_after_one
+        with pytest.raises(AttackBedError, match="Terragrunt destroy failed"):
+            api.destroy(run.name, root=tmp_path)
+        assert json.loads((run / "run.json").read_text())["destroyed_deployments"] == ["lab-001"]
+        runner.side_effect = None
+        runner.reset_mock()
+        api.destroy(run.name, root=tmp_path)
+        assert runner.call_args.args[2] == ["lab-002"]
+
+
+def test_resume_does_not_reapply_destroyed_deployment(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    calls = []
+
+    def runner(root, units, names, action, **kwargs):
+        calls.append((action, list(names)))
+        return 1 if len(calls) == 1 else 0
+
+    with patch.object(deploy, "run_deployments", side_effect=runner), \
+         patch.object(api, "write_ssh_config") as ssh:
+        with pytest.raises(AttackBedError, match="Terragrunt apply failed"):
+            api.deploy("core", copies=2, root=tmp_path, connection=connection())
+        run = next((tmp_path / "runs").iterdir())
+        api.destroy(run.name, deployment="lab-002", root=tmp_path)
+        api.resume(run.name, root=tmp_path, connection=connection())
+
+    assert calls == [
+        ("apply", ["lab-001", "lab-002"]),
+        ("destroy", ["lab-002"]),
+        ("apply", ["lab-001"]),
+    ]
+    assert ssh.call_args.args[1] == ["lab-001"]
+
+
+def test_whole_run_state_cleanup_includes_previously_destroyed_deployment(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    with patch.object(deploy, "run_deployments", return_value=0), \
+         patch.object(api, "write_ssh_config"):
+        run = api.deploy("core", copies=2, root=tmp_path, connection=connection())
+        api.destroy(run.name, deployment="lab-002", root=tmp_path)
+        with patch.object(api, "_check_state_credentials"), \
+             patch.object(deploy, "delete_deployment_states") as cleanup:
+            api.destroy(run.name, root=tmp_path, delete_states=True)
+
+    cleanup.assert_called_once_with("lab-002", ["bootstrap"])
+    assert json.loads((run / "run.json").read_text())["states_deleted"]
+
+
 def test_runner_uses_each_scenarios_own_unit_list(tmp_path: Path) -> None:
     workspace(tmp_path)
     mapping = {

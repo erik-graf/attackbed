@@ -166,7 +166,8 @@ def _continue_run(
     if not job["deployed"]:
         unit_sets = job.get("scenario_deployments")
         completed = job.setdefault("completed_deployments", []) if unit_sets else []
-        pending = [name for name in job["deployments"] if name not in completed]
+        destroyed = set(job.get("destroyed_deployments", []))
+        pending = [name for name in job["deployments"] if name not in completed and name not in destroyed]
 
         def record_success(name: str) -> None:
             completed.append(name)
@@ -183,10 +184,11 @@ def _continue_run(
         job["deployed"] = True
         save_json(directory / "run.json", job)
 
-    write_ssh_config(conn, job["deployments"], directory / "ssh_config")
+    active = [name for name in job["deployments"] if name not in job.get("destroyed_deployments", [])]
+    write_ssh_config(conn, active, directory / "ssh_config")
     job["complete"] = True
     save_json(directory / "run.json", job)
-    print(f"SSH: ssh -F {directory / 'ssh_config'} {job['deployments'][0]}-mgmt")
+    print(f"SSH: ssh -F {directory / 'ssh_config'} {active[0]}-mgmt")
     return directory
 
 
@@ -294,11 +296,12 @@ def _check_state_credentials() -> None:
 
 
 def destroy(
-    target: str, *, copies: int | None = None, prefix: str = "lab",
-    parallel_copies: int | None = None, tofu_parallelism: int | None = None,
-    delete_states: bool = False, root: Path = ROOT, debug: bool = False,
+    target: str = "latest", *, deployment: str | None = None, copies: int | None = None,
+    prefix: str = "lab", parallel_copies: int | None = None,
+    tofu_parallelism: int | None = None, delete_states: bool = False,
+    root: Path = ROOT, debug: bool = False,
 ) -> Path:
-    """Destroy a saved run or scenario copies; state removal is opt-in."""
+    """Destroy a saved run (optionally one deployment) or scenario copies."""
     if copies is not None and copies < 1:
         raise ValueError("--copies must be positive")
     if parallel_copies is not None and parallel_copies < 1:
@@ -308,33 +311,39 @@ def destroy(
     if not re.fullmatch(r"[a-z][a-z0-9-]*", prefix):
         raise ValueError("Invalid deployment prefix")
 
-    if target.startswith("run-"):
+    saved_run = target == "latest" or target.startswith("run-")
+    if saved_run:
         if copies is not None or prefix != "lab":
-            raise ValueError("RUN_ID cannot be combined with --copies or --prefix")
+            raise ValueError("Saved runs cannot be combined with --copies or --prefix")
         directory = resume_directory(root / "runs", target)
         job = json.loads((directory / "run.json").read_text())
         if job["action"] == "build":
             raise ValueError("Build-only runs have no infrastructure to destroy")
-        if job.get("destroyed"):
-            if delete_states and not job.get("states_deleted"):
-                _check_state_credentials()
-                for name in job["deployments"]:
-                    units_for_name = job.get("scenario_deployments", {}).get(name, job["units"])
-                    terragrunt.delete_deployment_states(name, units_for_name)
-                job["states_deleted"] = True
-                save_json(directory / "run.json", job)
-                print(f"Deleted empty Terraform states: {directory}")
-            else:
-                print(f"Already destroyed: {directory}")
-            return directory
+        if deployment is not None and deployment not in job["deployments"]:
+            raise ValueError(f"Unknown deployment in {directory.name}: {deployment}")
         units = job.get("scenario_deployments") or job.get("units") or scenario_units(root, job["scenario"])
-        deployments = job["deployments"]
+        selected = [deployment] if deployment is not None else job["deployments"]
+        destroyed = set(job.get("destroyed_deployments", []))
+        if job.get("destroyed"):
+            destroyed.update(job["deployments"])
+        previously_destroyed = (
+            [name for name in selected if name in destroyed] if not job.get("states_deleted") else []
+        )
+        deployments = [name for name in selected if name not in destroyed]
         parallel_copies = parallel_copies or job["parallel_copies"]
         tofu_parallelism = tofu_parallelism if tofu_parallelism is not None else job["tofu_parallelism"]
         image_file = directory / "images.json"
         if not image_file.exists():
             image_file = None
+
+        def record_destroyed(name: str) -> None:
+            if name not in destroyed:
+                destroyed.add(name)
+                job.setdefault("destroyed_deployments", []).append(name)
+                save_json(directory / "run.json", job)
     else:
+        if deployment is not None:
+            raise ValueError("--deployment requires a saved run")
         if copies is None:
             raise ValueError("Destroying a scenario requires --copies")
         units = scenario_units(root, target)
@@ -345,19 +354,34 @@ def destroy(
         )
         image_file = None
 
-    _run_terragrunt(
-        root, units, deployments, "destroy", run_dir=directory, images_file=image_file,
-        parallel_copies=parallel_copies, tofu_parallelism=tofu_parallelism,
-        delete_states=delete_states, debug=debug,
-        use_provider_vlans=job.get("use_provider_vlans") if target.startswith("run-") else None,
-    )
-    if target.startswith("run-"):
-        job["deployed"] = False
-        job["destroyed"] = True
-        job["states_deleted"] = delete_states
-        save_json(directory / "run.json", job)
-    return directory
+    if deployments:
+        _run_terragrunt(
+            root, units, deployments, "destroy", run_dir=directory, images_file=image_file,
+            parallel_copies=parallel_copies, tofu_parallelism=tofu_parallelism,
+            delete_states=delete_states, debug=debug,
+            use_provider_vlans=job.get("use_provider_vlans") if saved_run else None,
+            on_success=record_destroyed if saved_run else None,
+        )
+    elif not delete_states:
+        print(f"Already destroyed: {deployment or directory.name}")
+        return directory
 
+    if saved_run:
+        for name in deployments:
+            record_destroyed(name)
+        if destroyed.issuperset(job["deployments"]):
+            job["deployed"] = False
+            job["destroyed"] = True
+        save_json(directory / "run.json", job)
+        if delete_states and previously_destroyed:
+            _check_state_credentials()
+            for name in previously_destroyed:
+                unit_list = job.get("scenario_deployments", {}).get(name, job["units"])
+                terragrunt.delete_deployment_states(name, unit_list)
+        if job.get("destroyed") and delete_states and deployment is None:
+            job["states_deleted"] = True
+            save_json(directory / "run.json", job)
+    return directory
 
 def plan(
     scenario: str, *, copies: int = 1, prefix: str = "lab", parallel_copies: int = 4,
