@@ -284,14 +284,25 @@ def test_real_config_matches_documented_scenarios() -> None:
     assert "core" not in scenarios
     assert api.scenario_units(api.ROOT, "core") == ["bootstrap"]
     assert scenarios == {
-        "videoserver": ["bootstrap", "attacker", "videoserver"],
-        "linuxmalware": ["bootstrap", "attacker", "videoserver"],
-        "lateralmovement": ["bootstrap", "attacker", "repository"],
-        "network": ["bootstrap", "attacker", "repository"],
+        "videoserver": ["bootstrap", "kali_attacker", "videoserver"],
+        "linuxmalware": ["bootstrap", "kali_attacker", "videoserver"],
+        "lateralmovement": ["bootstrap", "kali_attacker", "repository"],
+        "network": ["bootstrap", "kali_attacker", "repository"],
         "lanturtle": ["bootstrap", "lanturtle"],
-        "client": ["bootstrap", "attacker", "client"],
-        "docker": ["bootstrap", "attacker", "docker"],
+        "client": ["bootstrap", "kali_attacker", "client"],
+        "docker": ["bootstrap", "kali_attacker", "docker"],
     }
+
+
+def test_kali_unit_uses_isolated_network_and_floating_ip() -> None:
+    root = api.ROOT / "terragrunt/kali_attacker"
+    unit = (root / "terragrunt.hcl").read_text()
+    module = (root / "module/kali.tf").read_text()
+    assert 'network_ids = dependency.bootstrap.outputs.network_ids' in unit
+    assert 'name        = "${var.deployment_id}-attacker"' in module
+    assert 'uuid        = var.network_ids["internet"]' in module
+    assert 'resource "openstack_networking_floatingip_v2" "kali_attacker"' in module
+    assert 'port_id     = data.openstack_networking_port_v2.kali_attacker.id' in module
 
 
 def test_short_options_and_top_level_help(tmp_path: Path, capsys) -> None:

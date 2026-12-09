@@ -114,7 +114,7 @@ def test_image_tfvars_escapes_quotes_and_backslashes(tmp_path: Path) -> None:
 def test_all_scenario_resolves_all_terragrunt_units() -> None:
     units = api.scenario_units(api.ROOT, "all")
     assert units == [
-        "bootstrap", "attacker", "client", "docker", "lanturtle",
+        "bootstrap", "kali_attacker", "client", "docker", "lanturtle",
         "logging", "repository", "videoserver", "wazuh",
     ]
 

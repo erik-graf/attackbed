@@ -5,12 +5,14 @@
 
 use_provider_vlans = true # Set false for standard Neutron tenant networks (no vRack VLANs).
 default_flavor    = "d2-2"
-sshkey            = "testbed-key"
+sshkey            = "tu_honeypot"
 floating_pool     = "Ext-Net"
 ext_router        = "ext-router"
 
 adminpc_image     = "atb-adminpc-image-2026-02-26T13-54-41Z"
 attacker_image    = "Ubuntu 22.04"
+kali_image        = "KaliAttacker"
+kali_flavor       = "r3-16"
 client_image      = "Ubuntu 22.04"
 corpdns_image     = "atb-corpdns-image-2026-02-26T17-14-55Z"
 docker_image      = "Ubuntu 22.04"

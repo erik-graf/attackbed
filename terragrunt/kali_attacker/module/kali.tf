@@ -36,7 +36,7 @@ data "openstack_images_image_v2" "kali_attacker-image" {
 }
 
 resource "openstack_compute_instance_v2" "kali_attacker" {
-  name        = "kali_attacker"
+  name        = "${var.deployment_id}-attacker"
   flavor_name = var.kali_flavor
   config_drive = true
   key_pair    = var.sshkey
@@ -48,8 +48,27 @@ resource "openstack_compute_instance_v2" "kali_attacker" {
   }
   
   network {
-    name = "internet"
+    uuid        = var.network_ids["internet"]
     fixed_ip_v4 = "192.42.1.174"
   }
+}
 
+data "openstack_networking_port_v2" "kali_attacker" {
+  network_id = var.network_ids["internet"]
+  device_id  = openstack_compute_instance_v2.kali_attacker.id
+  fixed_ip   = "192.42.1.174"
+}
+
+resource "openstack_networking_floatingip_v2" "kali_attacker" {
+  pool        = var.floating_pool
+  description = "${var.deployment_id}-attacker"
+}
+
+resource "openstack_networking_floatingip_associate_v2" "kali_attacker" {
+  floating_ip = openstack_networking_floatingip_v2.kali_attacker.address
+  port_id     = data.openstack_networking_port_v2.kali_attacker.id
+}
+
+output "kali_floating_ip" {
+  value = openstack_networking_floatingip_v2.kali_attacker.address
 }

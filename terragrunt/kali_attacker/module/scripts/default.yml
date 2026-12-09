@@ -1,6 +1,6 @@
 #cloud-config
 manage_etc_hosts: false
-ssh_pwauth: true
+ssh_pwauth: false
 users:
   - name: ansible
     ssh_authorized_keys:

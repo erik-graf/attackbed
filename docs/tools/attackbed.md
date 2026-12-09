@@ -42,6 +42,8 @@ Top-level `attackbed --help` lists options for all commands; `attackbed ACTION -
 
 `config/config.yaml` holds two sections: `scenarios` selects Terragrunt units, and `image_recipes` maps Terraform image variables to Packer directories. The CLI builds each required recipe once, or selects the latest active Glance image by recipe `image_name` prefix. Image variables without a Packer recipe use their Terragrunt defaults.
 
+On the project/honeypot branch, attack scenarios use the `kali_attacker` unit instead of `attacker`. Each Kali VM gets a floating IP and boots from the existing `KaliAttacker` Glance image with the `tu_honeypot` keypair. Its cloud-init creates the `ansible` user. The CLI is unchanged: its generated SSH configuration still assumes `ubuntu` and a management-host jump for the attacker, so connect to Kali directly as `ansible` using the assigned floating IP until the Ansible configuration workflow is finalized. Kali Ansible roles are not run by the deployment CLI.
+
 Set shared Packer options in ignored `packer/defaults.json` (copy `defaults.json.example`). Merge order: `packer/RECIPE/default.json.example` → `packer/defaults.json` → optional ignored `packer/RECIPE/default.json`. The recipe override wins; common settings include build network, floating IP pool, and build flavor. Direct Packer invocations do not use this merge.
 
 Deployment settings live in `terragrunt/defaults.tfvars` and optional ignored `terragrunt/terraform.tfvars`.

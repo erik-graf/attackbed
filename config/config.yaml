@@ -2,7 +2,7 @@
 scenarios:
   all:
     - bootstrap
-    - attacker
+    - kali_attacker
     - client
     - docker
     - lanturtle
@@ -16,30 +16,30 @@ scenarios:
   # Documented AttackBed scenarios (ansible/run/scenario1 through scenario7).
   videoserver:
     - bootstrap
-    - attacker
+    - kali_attacker
     - videoserver
   linuxmalware:
     - bootstrap
-    - attacker
+    - kali_attacker
     - videoserver
   lateralmovement:
     - bootstrap
-    - attacker
+    - kali_attacker
     - repository
   network:
     - bootstrap
-    - attacker
+    - kali_attacker
     - repository
   lanturtle:
     - bootstrap
     - lanturtle
   client:
     - bootstrap
-    - attacker
+    - kali_attacker
     - client
   docker:
     - bootstrap
-    - attacker
+    - kali_attacker
     - docker
 
 image_recipes:
