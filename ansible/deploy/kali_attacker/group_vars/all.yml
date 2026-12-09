@@ -1,0 +1,14 @@
+---
+# Use one stable identifier for all hosts participating in the same experiment.
+interaction_logging_experiment_id: "kali-user-study"
+# Keep a real shell in /etc/passwd. TigerVNC's X session uses the account shell
+# to launch KDE; terminal recording is enabled only for interactive TTY shells.
+user_shell: "/bin/bash"
+
+# AttackBed's live pipeline is Filebeat -> Kafka -> Logstash -> OpenSearch.
+# The documented Kafka node is 192.168.100.10; override this if the logging
+# deployment uses a DNS name or a different address.
+interaction_logging_shipper_output: "kafka"
+interaction_logging_kafka_hosts:
+  - "192.168.100.10:9092"
+interaction_logging_kafka_topic: "logs"

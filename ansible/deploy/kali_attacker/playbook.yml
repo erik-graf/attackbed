@@ -1,0 +1,12 @@
+---
+- name: Configure Kali VM
+  hosts: all
+  become: true
+
+  roles:
+    - common
+    - user
+    - vnc
+    - role: interaction_logging
+      tags:
+        - interaction_logging
