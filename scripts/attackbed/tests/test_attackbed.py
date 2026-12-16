@@ -132,7 +132,7 @@ class WorkflowTests(unittest.TestCase):
     def test_destroy_uses_scenario_copies_and_prefix(self):
         with patch.object(deploy, "run_deployments", return_value=0) as run, \
              patch.object(api, "connect") as connect:
-            self.assertEqual(cli.main(["destroy", "core", "--copies", "3", "--prefix", "trial",
+            self.assertEqual(cli.main(["destroy", "core", "--copies", "3", "--prefix", "trial", "--yes",
                                        "--parallel-copies", "2"], self.root), 0)
         args = run.call_args.args
         self.assertEqual(args[1], ["bootstrap"])
@@ -157,7 +157,7 @@ class WorkflowTests(unittest.TestCase):
             )
             directory = next((self.root / "runs").iterdir())
             invoke.reset_mock()
-            self.assertEqual(cli.main(["destroy", directory.name], self.root), 0)
+            self.assertEqual(cli.main(["destroy", directory.name, "--yes"], self.root), 0)
             invoke.assert_called_once()
             args = invoke.call_args.args
             self.assertEqual(args[1], ["bootstrap"])
@@ -167,7 +167,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(invoke.call_args.kwargs["run_dir"], directory)
             self.assertEqual(selected_images[-1], str((directory / "images.json").resolve()))
             invoke.reset_mock()
-            self.assertEqual(cli.main(["destroy", directory.name], self.root), 0)
+            self.assertEqual(cli.main(["destroy", directory.name, "--yes"], self.root), 0)
             invoke.assert_not_called()
             connect.assert_called_once()
         job = json.loads((directory / "run.json").read_text())
@@ -191,7 +191,7 @@ class WorkflowTests(unittest.TestCase):
         api.save_json(directory / "run.json", job)
         with patch.object(deploy, "run_deployments", return_value=1):
             with self.assertRaisesRegex(AttackBedError, "Terragrunt destroy failed"):
-                cli.main(["destroy", directory.name], self.root)
+                cli.main(["destroy", directory.name, "--yes"], self.root)
         self.assertEqual(json.loads((directory / "run.json").read_text()), job)
 
     def test_terragrunt_logs_append_in_run_directory(self):
@@ -239,7 +239,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(job["deployments"], [])
         self.assertEqual(len(json.loads((directory / "images.json").read_text())), 2)
         with self.assertRaisesRegex(ValueError, "Build-only runs"):
-            cli.main(["destroy", directory.name], self.root)
+            cli.main(["destroy", directory.name, "--yes"], self.root)
 
     def test_debug_forwarded_to_terragrunt(self):
         with patch.object(api, "connect", return_value=self.conn), \
@@ -352,9 +352,9 @@ class WorkflowTests(unittest.TestCase):
         with patch.dict(os.environ, credentials), \
              patch.object(deploy, "delete_deployment_states") as cleanup, \
              patch.object(deploy, "run_deployments") as invoke:
-            self.assertEqual(cli.main(["destroy", directory.name, "--delete-states"], self.root), 0)
+            self.assertEqual(cli.main(["destroy", directory.name, "--delete-states", "--yes"], self.root), 0)
             cleanup.assert_called_once_with("lab-001", ["bootstrap"])
-            self.assertEqual(cli.main(["destroy", directory.name, "--delete-states"], self.root), 0)
+            self.assertEqual(cli.main(["destroy", directory.name, "--delete-states", "--yes"], self.root), 0)
         invoke.assert_not_called()
         cleanup.assert_called_once()
         self.assertTrue(json.loads((directory / "run.json").read_text())["states_deleted"])
@@ -362,7 +362,7 @@ class WorkflowTests(unittest.TestCase):
     def test_delete_states_switch_is_forwarded_to_terragrunt(self):
         with patch.object(deploy, "run_deployments", return_value=0) as invoke:
             self.assertEqual(
-                cli.main(["destroy", "core", "--copies", "1", "--delete-states"], self.root),
+                cli.main(["destroy", "core", "--copies", "1", "--delete-states", "--yes"], self.root),
                 0,
             )
         self.assertTrue(invoke.call_args.kwargs["delete_states"])

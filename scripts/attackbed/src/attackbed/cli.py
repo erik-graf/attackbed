@@ -23,7 +23,7 @@ def make_parser() -> argparse.ArgumentParser:
 
     build = commands.add_parser("build", help="Build scenario images without deploying")
     build.add_argument("scenario", help="Scenario from config/config.yaml")
-    build.add_argument("-d", "--debug", action="store_true", help="Stream Packer diagnostic output")
+    build.add_argument("--debug", action="store_true", help="Stream Packer diagnostic output")
 
     deploy_cmd = commands.add_parser("deploy", help="Deploy scenario using existing or newly built images")
     deploy_cmd.add_argument("scenario", nargs="?", help="Scenario from config/config.yaml")
@@ -47,6 +47,10 @@ def make_parser() -> argparse.ArgumentParser:
         help="Number of copies per scenario (default: 1)",
     )
     deploy_cmd.add_argument(
+        "-d", "--deployment", type=deployment_name, metavar="ID",
+        help="Deploy one lab with this exact ID (e.g. lab-012)",
+    )
+    deploy_cmd.add_argument(
         "-n", "--prefix", type=deployment_name, default="lab", help="Deployment name prefix (default: lab)"
     )
     deploy_cmd.add_argument(
@@ -56,19 +60,19 @@ def make_parser() -> argparse.ArgumentParser:
     deploy_cmd.add_argument(
         "-t", "--tofu-parallelism", type=positive_int, metavar="N", help="OpenTofu operations per unit"
     )
-    deploy_cmd.add_argument("-d", "--debug", action="store_true", help="Stream full Packer and Terragrunt output")
+    deploy_cmd.add_argument("--debug", action="store_true", help="Stream full Packer and Terragrunt output")
 
     resume = commands.add_parser("resume", help="Resume a run; defaults to the latest")
     resume.add_argument(
         "run_id", nargs="?", default="latest", metavar="RUN_ID",
         help="Saved run ID (default: latest)",
     )
-    resume.add_argument("-d", "--debug", action="store_true", help="Stream full Packer and Terragrunt output")
+    resume.add_argument("--debug", action="store_true", help="Stream full Packer and Terragrunt output")
 
     destroy_cmd = commands.add_parser("destroy", help="Destroy a saved run or scenario copies")
     destroy_cmd.add_argument("target", nargs="?", default="latest", help="RUN_ID or scenario (default: latest run)")
     destroy_cmd.add_argument(
-        "--deployment", type=deployment_name, metavar="ID",
+        "-d", "--deployment", type=deployment_name, metavar="ID",
         help="Destroy one deployment in a saved run",
     )
     destroy_cmd.add_argument(
@@ -83,18 +87,30 @@ def make_parser() -> argparse.ArgumentParser:
     destroy_cmd.add_argument(
         "-t", "--tofu-parallelism", type=positive_int, metavar="N", help="OpenTofu operations per unit"
     )
-    destroy_cmd.add_argument("-d", "--debug", action="store_true", help="Stream full Terragrunt output")
+    destroy_cmd.add_argument("--debug", action="store_true", help="Stream full Terragrunt output")
+    destroy_cmd.add_argument(
+        "-y", "--yes", action="store_true", help="Skip interactive destroy confirmation",
+    )
     destroy_cmd.add_argument(
         "-s", "--delete-states", action="store_true",
         help="Delete empty GitLab Terraform states after a successful destroy",
     )
+
+    for action in ("shelve", "unshelve"):
+        command = commands.add_parser(action, help=f"{action.capitalize()} VMs in a saved run")
+        command.add_argument("run_id", nargs="?", default="latest", help="RUN_ID (default: latest)")
+        command.add_argument("-d", "--deployment", type=deployment_name, metavar="ID",
+                             help="Only act on this deployment")
+        command.add_argument("--debug", action="store_true", help="Show detailed diagnostics")
 
     # Show every command's flags in top-level --help, without duplicating descriptions.
     overview = [
         "Examples:",
         "  uv run attackbed deploy core",
         "  uv run attackbed deploy -a -v -p 7",
-        "  uv run attackbed destroy --deployment lab-002",
+        "  uv run attackbed destroy -d lab-002",
+        "  uv run attackbed shelve -d lab-002",
+        "  uv run attackbed unshelve -d lab-002",
         "  uv run attackbed destroy RUN_ID -s",
         "",
         "Options by action:",
@@ -124,10 +140,13 @@ def main(argv: Sequence[str] | None = None, root: Path = api.ROOT) -> int:
             parser.error("Do not provide a scenario with --all-scenarios")
         if not args.all_scenarios and args.scenario is None:
             parser.error("Specify a scenario or --all-scenarios")
+        if args.deployment and (args.all_scenarios or args.copies != 1 or args.prefix != "lab"
+                                or args.start_index != 1):
+            parser.error("--deployment requires one scenario, one copy, and default prefix/index")
         if not args.all_scenarios and args.start_index != 1:
             parser.error("--start-index requires --all-scenarios")
         api.deploy(
-            args.scenario, copies=args.copies, prefix=args.prefix,
+            args.scenario, copies=args.copies, prefix=args.prefix, deployment=args.deployment,
             parallel_copies=args.parallel_copies, tofu_parallelism=args.tofu_parallelism,
             build_images=args.build, images=args.images, root=root, debug=args.debug,
             all_scenarios=args.all_scenarios, start_index=args.start_index,
@@ -135,6 +154,8 @@ def main(argv: Sequence[str] | None = None, root: Path = api.ROOT) -> int:
         )
     elif args.action == "resume":
         api.resume(args.run_id, root=root, debug=args.debug)
+    elif args.action in ("shelve", "unshelve"):
+        getattr(api, args.action)(args.run_id, deployment=args.deployment, root=root)
     elif args.action == "destroy":
         saved_run = args.target == "latest" or args.target.startswith("run-")
         if saved_run and (args.copies is not None or args.prefix != "lab"):
@@ -143,8 +164,27 @@ def main(argv: Sequence[str] | None = None, root: Path = api.ROOT) -> int:
             parser.error("--deployment requires a saved run")
         if not saved_run and args.copies is None:
             parser.error("Destroying a scenario requires --copies")
+        target = args.target
+        if saved_run:
+            directory, job, selected = api.select_deployments(target, args.deployment, root=root)
+            target = directory.name  # Pin latest before confirmation.
+            names = [name for name in selected if name not in job.get("destroyed_deployments", [])
+                     and not job.get("destroyed")]
+        else:
+            names = [f"{args.prefix}-{n:03d}" for n in range(1, args.copies + 1)]
+        print(f"Destroy {len(names)} deployment(s) from {target}:")
+        for name in names:
+            print(f"  {name}")
+        if names and not args.yes:
+            confirmation = args.deployment or f"destroy {target}"
+            try:
+                reply = input(f"Type '{confirmation}' to confirm: ")
+            except EOFError as exc:
+                raise ValueError("Confirmation required; pass --yes for automation") from exc
+            if reply != confirmation:
+                raise ValueError("Destroy cancelled")
         api.destroy(
-            args.target, deployment=args.deployment, copies=args.copies, prefix=args.prefix,
+            target, deployment=args.deployment, copies=args.copies, prefix=args.prefix,
             parallel_copies=args.parallel_copies, tofu_parallelism=args.tofu_parallelism,
             delete_states=args.delete_states, root=root, debug=args.debug,
         )
@@ -154,7 +194,7 @@ def main(argv: Sequence[str] | None = None, root: Path = api.ROOT) -> int:
 def entrypoint(argv: Sequence[str] | None = None, root: Path = api.ROOT) -> int:
     """Convert expected operational failures to concise CLI errors."""
     arguments = sys.argv[1:] if argv is None else argv
-    debug = "--debug" in arguments or "-d" in arguments
+    debug = "--debug" in arguments
     logging.basicConfig(level=logging.DEBUG if debug else logging.INFO, format="%(message)s")
     try:
         return main(argv, root)

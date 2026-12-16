@@ -1,0 +1,112 @@
+"""Per-deployment and whole-run OpenStack lifecycle checks."""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import pytest
+
+from attackbed import api, cli
+from attackbed.errors import AttackBedError
+
+
+def saved_run(root: Path, *, destroyed: list[str] | None = None) -> Path:
+    directory = root / "runs" / "run-20261216-example"
+    directory.mkdir(parents=True)
+    api.save_json(directory / "run.json", {
+        "action": "deploy",
+        "deployments": ["lab-001", "lab-012"],
+        "destroyed_deployments": destroyed or [],
+        "deployed": True,
+        "complete": True,
+    })
+    return directory
+
+
+def cloud(*statuses: tuple[str, str]) -> SimpleNamespace:
+    servers = [
+        SimpleNamespace(id=str(index), name=name, status=status)
+        for index, (name, status) in enumerate(statuses)
+    ]
+    compute = SimpleNamespace(
+        servers=lambda: servers,
+        shelve_server=Mock(),
+        unshelve_server=Mock(),
+        get_server=Mock(return_value=SimpleNamespace(status="SHELVED")),
+        wait_for_server=Mock(),
+    )
+    return SimpleNamespace(compute=compute)
+
+
+def test_shelve_targets_only_one_deployment(tmp_path: Path) -> None:
+    run = saved_run(tmp_path)
+    conn = cloud(("lab-001-mgmt", "ACTIVE"), ("lab-012-mgmt", "ACTIVE"),
+                 ("lab-012-attacker", "ACTIVE"))
+    assert api.shelve(deployment="lab-012", root=tmp_path, connection=conn) == run
+    assert {call.args[0] for call in conn.compute.shelve_server.call_args_list} == {"1", "2"}
+    assert conn.compute.get_server.call_count == 2
+    assert json.loads((run / "run.json").read_text())["destroyed_deployments"] == []
+
+
+def test_unshelve_run_skips_active_and_destroyed_deployments(tmp_path: Path) -> None:
+    saved_run(tmp_path, destroyed=["lab-001"])
+    conn = cloud(("lab-001-mgmt", "SHELVED"), ("lab-012-mgmt", "SHELVED_OFFLOADED"),
+                 ("lab-012-attacker", "ACTIVE"))
+    api.unshelve(root=tmp_path, connection=conn)
+    conn.compute.unshelve_server.assert_called_once_with("1")
+    assert conn.compute.wait_for_server.call_count == 1
+    assert conn.compute.wait_for_server.call_args.kwargs["status"] == "ACTIVE"
+
+
+def test_invalid_server_state_aborts_before_any_action(tmp_path: Path) -> None:
+    saved_run(tmp_path)
+    conn = cloud(("lab-001-mgmt", "ACTIVE"), ("lab-012-attacker", "ERROR"))
+    with pytest.raises(ValueError, match="ERROR"):
+        api.shelve(root=tmp_path, connection=conn)
+    conn.compute.shelve_server.assert_not_called()
+
+
+def test_missing_or_destroyed_lab_cannot_be_operated(tmp_path: Path) -> None:
+    saved_run(tmp_path, destroyed=["lab-001"])
+    conn = cloud(("lab-012-mgmt", "ACTIVE"))
+    with pytest.raises(ValueError, match="Unknown deployment"):
+        api.shelve(deployment="lab-999", root=tmp_path, connection=conn)
+    with pytest.raises(ValueError, match="destroyed deployment"):
+        api.unshelve(deployment="lab-001", root=tmp_path, connection=conn)
+    with pytest.raises(ValueError, match="No OpenStack servers"):
+        api.shelve(deployment="lab-012", root=tmp_path, connection=cloud())
+    conn.compute.shelve_server.assert_not_called()
+
+
+def test_run_lock_blocks_concurrent_operations(tmp_path: Path) -> None:
+    directory = saved_run(tmp_path)
+    with api._run_lock(directory):
+        with pytest.raises(AttackBedError, match="already"):
+            api.shelve(deployment="lab-012", root=tmp_path, connection=cloud())
+
+
+def test_exact_deployment_id_and_duplicate_guard(tmp_path: Path) -> None:
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/config.yaml").write_text("scenarios:\n  core: [bootstrap]\nimage_recipes: {}\n")
+    (tmp_path / "terragrunt/bootstrap/module").mkdir(parents=True)
+    (tmp_path / "terragrunt/bootstrap/terragrunt.hcl").touch()
+    conn = SimpleNamespace(image=SimpleNamespace(images=lambda: []))
+    with patch.object(api.terragrunt, "run_deployments", return_value=0), \
+         patch.object(api, "write_ssh_config"):
+        run = api.deploy("core", deployment="lab-012", root=tmp_path, connection=conn)
+        assert json.loads((run / "run.json").read_text())["deployments"] == ["lab-012"]
+        with pytest.raises(ValueError, match="already belongs"):
+            api.deploy("core", deployment="lab-012", root=tmp_path, connection=conn)
+        with pytest.raises(ValueError, match="one scenario and one copy"):
+            api.deploy("core", deployment="lab-013", copies=2, root=tmp_path, connection=conn)
+
+
+def test_cli_deploy_short_flag_and_long_debug(tmp_path: Path) -> None:
+    with patch.object(api, "deploy") as deploy:
+        assert cli.main(["deploy", "core", "-d", "lab-012", "--debug"], tmp_path) == 0
+    assert deploy.call_args.kwargs["deployment"] == "lab-012"
+    assert deploy.call_args.kwargs["debug"] is True
+    args = cli.make_parser().parse_args(["shelve", "-d", "lab-012", "--debug"])
+    assert args.deployment == "lab-012"
+    assert args.debug
