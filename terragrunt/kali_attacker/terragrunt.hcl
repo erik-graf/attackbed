@@ -1,3 +1,5 @@
+terraform_binary = "tofu"
+
 terraform {
   source = ".//module"
 
