@@ -137,20 +137,62 @@ def test_destroy_one_deployment_defaults_to_latest_run(tmp_path: Path) -> None:
          patch.object(api, "write_ssh_config"):
         run = api.deploy("core", copies=3, root=tmp_path, connection=connection())
         runner.reset_mock()
-        assert cli.main(["destroy", "--deployment", "lab-002"], tmp_path) == 0
+        assert cli.main(["destroy", "-d", "lab-002", "--yes"], tmp_path) == 0
         assert runner.call_args.args[2] == ["lab-002"]
         job = json.loads((run / "run.json").read_text())
         assert job["destroyed_deployments"] == ["lab-002"]
         assert not job.get("destroyed")
 
-        assert cli.main(["destroy", run.name, "--deployment", "lab-001"], tmp_path) == 0
+        assert cli.main(["destroy", run.name, "-d", "lab-001", "--yes"], tmp_path) == 0
         assert runner.call_args.args[2] == ["lab-001"]
-        cli.main(["destroy", run.name], tmp_path)
+        cli.main(["destroy", run.name, "--yes"], tmp_path)
         assert runner.call_args.args[2] == ["lab-003"]
 
     job = json.loads((run / "run.json").read_text())
     assert job["destroyed"] and not job["deployed"]
     assert set(job["destroyed_deployments"]) == set(job["deployments"])
+
+
+
+def test_destroy_requires_exact_confirmation(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    with patch.object(deploy, "run_deployments", return_value=0) as runner, \
+         patch.object(api, "write_ssh_config"):
+        run = api.deploy("core", copies=2, root=tmp_path, connection=connection())
+        runner.reset_mock()
+        with patch("builtins.input", return_value="wrong"):
+            with pytest.raises(ValueError, match="cancelled"):
+                cli.main(["destroy", "-d", "lab-002"], tmp_path)
+        runner.assert_not_called()
+        with patch("builtins.input", return_value="lab-002"):
+            assert cli.main(["destroy", "-d", "lab-002"], tmp_path) == 0
+        assert runner.call_args.args[2] == ["lab-002"]
+
+
+def test_destroy_whole_run_requires_its_exact_id(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    with patch.object(deploy, "run_deployments", return_value=0) as runner, \
+         patch.object(api, "write_ssh_config"):
+        run = api.deploy("core", copies=2, root=tmp_path, connection=connection())
+        runner.reset_mock()
+        with patch("builtins.input", return_value="lab-012"):
+            with pytest.raises(ValueError, match="cancelled"):
+                cli.main(["destroy", run.name], tmp_path)
+        runner.assert_not_called()
+        with patch("builtins.input", return_value=f"destroy {run.name}"):
+            assert cli.main(["destroy", run.name], tmp_path) == 0
+        assert runner.call_args.args[2] == ["lab-001", "lab-002"]
+
+
+def test_destroy_latest_never_falls_back_to_another_run(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    with patch.object(deploy, "run_deployments", return_value=0) as runner, \
+         patch.object(api, "write_ssh_config"):
+        api.deploy("core", root=tmp_path, connection=connection())
+        runner.reset_mock()
+        with pytest.raises(ValueError, match="Unknown deployment"):
+            cli.main(["destroy", "-d", "lab-999", "--yes"], tmp_path)
+        runner.assert_not_called()
 
 
 def test_unknown_deployment_cannot_destroy_anything(tmp_path: Path) -> None:
@@ -309,7 +351,7 @@ def test_short_options_and_top_level_help(tmp_path: Path, capsys) -> None:
     parser = cli.make_parser()
     deploy_options = parser.parse_args([
         "deploy", "-a", "-v", "-p", "7", "-t", "2",
-        "-c", "2", "-I", "101", "-n", "test", "-d",
+        "-c", "2", "-I", "101", "-n", "test", "--debug",
     ])
     assert deploy_options.all_scenarios
     assert deploy_options.no_provider_vlans
@@ -339,7 +381,7 @@ def test_short_options_and_top_level_help(tmp_path: Path, capsys) -> None:
         "-s, --delete-states", "-p, --parallel-copies",
         "-t, --tofu-parallelism", "-c, --copies", "-n, --prefix",
         "-I, --start-index", "-b, --build", "-i, --images",
-        "-d, --debug", "deploy core",
+        "--debug", "-d, --deployment", "deploy core",
     ):
         assert expected in help_text
 
@@ -352,7 +394,7 @@ def test_short_switches_forward_correctly(tmp_path: Path) -> None:
         assert deploy_api.call_args.kwargs["parallel_copies"] == 6
         assert deploy_api.call_args.kwargs["tofu_parallelism"] == 3
 
-        cli.main(["destroy", "videoserver", "-c", "1", "-s", "-p", "2", "-t", "4"], tmp_path)
+        cli.main(["destroy", "videoserver", "-c", "1", "-s", "-p", "2", "-t", "4", "--yes"], tmp_path)
         assert destroy_api.call_args.kwargs["delete_states"] is True
         assert destroy_api.call_args.kwargs["parallel_copies"] == 2
         assert destroy_api.call_args.kwargs["tofu_parallelism"] == 4

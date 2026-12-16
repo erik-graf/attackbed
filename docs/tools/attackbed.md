@@ -9,16 +9,21 @@ uv run attackbed --help                         # Actions and all command option
 uv run attackbed build all                       # Build all required Packer images
 uv run attackbed deploy core                     # Bootstrap only
 uv run attackbed deploy videoserver -c 2         # Two independent copies of Scenario 1
+uv run attackbed deploy videoserver -d lab-012   # One lab with exact deployment ID
 uv run attackbed deploy videoserver -b           # Build images before deploying
 uv run attackbed deploy videoserver -i runs/RUN_ID/images.json
 uv run attackbed deploy -a -v -p 7               # All seven attack scenarios in parallel; standard Neutron networks
 uv run attackbed deploy -a -c 2 -I 101           # Two copies of every attack scenario, starting at suffix 101
 uv run attackbed resume                          # Resume latest run
 uv run attackbed resume RUN_ID
-uv run attackbed destroy --deployment lab-002   # Destroy one deployment from the latest run
-uv run attackbed destroy RUN_ID --deployment lab-002  # Select an older run
-uv run attackbed destroy RUN_ID
-uv run attackbed destroy videoserver -c 2
+uv run attackbed shelve -d lab-012             # Shelve only lab-012 in latest run
+uv run attackbed unshelve -d lab-012           # Unshelve only lab-012 in latest run
+uv run attackbed shelve RUN_ID                # Shelve all VMs in a saved run
+uv run attackbed unshelve RUN_ID              # Unshelve all VMs in a saved run
+uv run attackbed destroy -d lab-002 --yes     # Destroy only lab-002 in latest run, non-interactively
+uv run attackbed destroy RUN_ID -d lab-002    # Select an explicit run
+uv run attackbed destroy RUN_ID              # Entire run; interactive confirmation
+uv run attackbed destroy videoserver -c 2     # Legacy scenario/copies destroy
 uv run attackbed destroy RUN_ID -s               # Destroy and delete empty Terraform states
 ```
 
@@ -32,9 +37,13 @@ Top-level `attackbed --help` lists options for all commands; `attackbed ACTION -
 - `-n NAME, --prefix NAME`: deployment name prefix (default: `lab`).
 - `-I N, --start-index N`: starting numeric suffix for `-a`; use unused numbers (default: 1, max: 500).
 - `-b, --build` / `-i FILE, --images FILE`: build images first or use a saved image selection (mutually exclusive).
-- `-d, --debug`: stream full Terragrunt output or Packer diagnostics and show tracebacks for operational failures.
-- Deploy and destroy run without confirmation. Destroy defaults to the latest saved run, including when selecting one lab with `--deployment`; specify a RUN_ID for an older run. Without `--deployment`, destroy affects the entire selected run. A run-ID destroy uses saved deployment names; scenario/copies destroy does **not** update a saved run.
-- Individual destroys update `destroyed_deployments` in `run.json`; later run destroys skip these copies, and resume never recreates them.
+- `-d, --deployment ID` (deploy, destroy, shelve, unshelve): target exactly one lab, e.g. `lab-012`. For deploy it creates one new run with that ID; it cannot be combined with multiple copies or all scenarios.
+- `--debug` (long form only): stream diagnostic output and tracebacks.
+- `-y, --yes` (destroy only): skip interactive confirmation for automation.
+- Deploy runs without confirmation. Destroy prints all affected deployment IDs and requires typing the exact deployment ID (single lab) or `destroy RUN_ID` (whole run), unless `--yes` is used. Without `-d`, a saved-run destroy affects the entire run. An explicit `RUN_ID` selects that saved run; `latest` uses the newest saved run even if it is build-only, in which case the operation fails. `destroy SCENARIO -c N` is the legacy scenario/copies mode and does **not** update saved run metadata. A bare prefix such as `destroy lab` is not a run ID.
+- Individual destroys update `destroyed_deployments` in `run.json`; later run destroys skip those labs, and resume never recreates them. Creation checks saved runs for duplicate active deployment IDs.
+- `shelve` and `unshelve` act on all VMs of either the entire saved run or just `-d ID`, skipping VMs already in the requested state and labs that were destroyed. They validate all selected VMs before sending requests and wait for state changes. They retain Terraform state, networks and floating IP allocations.
+- Operations on the same saved run are locked against concurrent CLI processes. For automated provisioning, pass an explicit `RUN_ID` instead of relying on `latest` after another run is created.
 - `-s, --delete-states` (destroy only): clean up empty GitLab Terraform states after successful destroy. Without it, states are retained. You can add the flag to an already-destroyed run to clean up later.
 - Resume continues the original action; resuming a `build` never deploys.
 

@@ -4,13 +4,16 @@ Import and call build(), deploy(), resume(), destroy(), or plan() without argpar
 Each completed call returns its run directory; operational failures raise exceptions.
 """
 
-import json
-import os
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-import re
 from typing import Any, Callable, Literal, Mapping, Sequence
 from uuid import uuid4
+import fcntl
+import json
+import os
+import re
+import time
 
 import yaml
 
@@ -38,6 +41,20 @@ def save_json(path: Path, value: object) -> None:
     temporary.replace(path)
 
 
+@contextmanager
+def _run_lock(directory: Path, name: str = ".operation.lock"):
+    """Fail fast when another process is already operating on this run."""
+    with (directory / name).open("a+") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise AttackBedError(f"{directory.name}: another operation is in progress") from exc
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def resume_directory(runs: Path, requested: str) -> Path:
     """Find a saved run by ID, or the most recent run."""
     if requested == "latest":
@@ -51,6 +68,22 @@ def resume_directory(runs: Path, requested: str) -> Path:
     if not (directory / "run.json").is_file():
         raise ValueError(f"Unknown run: {requested}")
     return directory
+
+
+def select_deployments(
+    target: str = "latest", deployment: str | None = None, *, root: Path = ROOT,
+) -> tuple[Path, dict[str, Any], list[str]]:
+    """Select exact saved deployments without searching or changing other runs."""
+    directory = resume_directory(root / "runs", target)
+    job = json.loads((directory / "run.json").read_text())
+    if job.get("action") != "deploy":
+        raise ValueError("Build-only runs have no infrastructure")
+    names = job["deployments"]
+    if len(set(names)) != len(names):
+        raise ValueError(f"{directory.name} contains duplicate deployment IDs")
+    if deployment is not None and deployment not in names:
+        raise ValueError(f"Unknown deployment in {directory.name}: {deployment}")
+    return directory, job, [deployment] if deployment is not None else names
 
 
 def scenario_units(root: Path, scenario: str) -> list[str]:
@@ -124,6 +157,17 @@ def _continue_run(
     directory: Path, job: dict[str, Any], *, root: Path, debug: bool,
     connection: Any = None,
 ) -> Path:
+    with _run_lock(directory):
+        fresh = json.loads((directory / "run.json").read_text())
+        if fresh.get("destroyed"):
+            raise ValueError("This run was destroyed; start a new run")
+        return _continue_run_unlocked(directory, fresh, root=root, debug=debug, connection=connection)
+
+
+def _continue_run_unlocked(
+    directory: Path, job: dict[str, Any], *, root: Path, debug: bool,
+    connection: Any = None,
+) -> Path:
     if job.get("complete"):
         print(f"Already complete: {directory}", flush=True)
         return directory
@@ -185,10 +229,12 @@ def _continue_run(
         save_json(directory / "run.json", job)
 
     active = [name for name in job["deployments"] if name not in job.get("destroyed_deployments", [])]
-    write_ssh_config(conn, active, directory / "ssh_config")
+    if active:
+        write_ssh_config(conn, active, directory / "ssh_config")
     job["complete"] = True
     save_json(directory / "run.json", job)
-    print(f"SSH: ssh -F {directory / 'ssh_config'} {active[0]}-mgmt")
+    if active:
+        print(f"SSH: ssh -F {directory / 'ssh_config'} {active[0]}-mgmt")
     return directory
 
 
@@ -198,7 +244,7 @@ def _start_run(
     tofu_parallelism: int | None = None, build_images: bool = False,
     images: Path | None = None, connection: Any = None, debug: bool = False,
     all_scenarios: bool = False, start_index: int = 1,
-    use_provider_vlans: bool | None = None,
+    use_provider_vlans: bool | None = None, deployment: str | None = None,
 ) -> Path:
     if copies < 1 or parallel_copies < 1 or (tofu_parallelism is not None and tofu_parallelism < 1):
         raise ValueError("Copies and parallelism must be positive")
@@ -206,6 +252,14 @@ def _start_run(
         raise ValueError("Invalid deployment prefix")
     if build_images and images is not None:
         raise ValueError("Cannot combine image builds with an explicit image file")
+    if deployment is not None:
+        if (action != "deploy" or all_scenarios or copies != 1 or prefix != "lab"
+                or start_index != 1):
+            raise ValueError("An explicit deployment ID requires one scenario and one copy")
+        if not re.fullmatch(r"[a-z][a-z0-9-]*-[0-9]{3}", deployment):
+            raise ValueError("Deployment IDs must end in a three-digit number")
+        if not 1 <= int(deployment.rsplit("-", 1)[1]) <= 500:
+            raise ValueError("Deployment number must be between 001 and 500")
     if action == "build":
         build_images = True
     if all_scenarios:
@@ -230,16 +284,19 @@ def _start_run(
         scenario_deployments = {}
         units = scenario_units(root, scenario)
 
+    deployment_names = (
+        list(scenario_deployments) if all_scenarios
+        else [deployment] if deployment is not None
+        else [f"{prefix}-{n:03d}" for n in range(1, copies + 1)]
+        if action == "deploy" else []
+    )
     run_id = "run-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:6]
     directory = root / "runs" / run_id
-    directory.mkdir(parents=True, mode=0o700)
     job: dict[str, Any] = {
         "action": action,
         "scenario": scenario if scenario is not None else "all-scenarios",
         "units": units,
-        "deployments": (list(scenario_deployments) if all_scenarios
-                        else [f"{prefix}-{n:03d}" for n in range(1, copies + 1)]
-                        if action == "deploy" else []),
+        "deployments": deployment_names,
         "mode": "build" if build_images else "file" if images is not None else "latest",
         "source_images": str(images.expanduser().resolve()) if images is not None else None,
         "parallel_copies": parallel_copies if action == "deploy" else None,
@@ -251,7 +308,21 @@ def _start_run(
     if scenario_deployments:
         job["scenario_deployments"] = scenario_deployments
         job["completed_deployments"] = []
-    save_json(directory / "run.json", job)
+    runs = root / "runs"
+    runs.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with _run_lock(root, ".create.lock"):
+        for path in runs.glob("run-*/run.json"):
+            prior = json.loads(path.read_text())
+            if prior.get("destroyed"):
+                continue
+            active = set(prior.get("deployments", [])) - set(prior.get("destroyed_deployments", []))
+            duplicates = active.intersection(deployment_names)
+            if duplicates:
+                raise ValueError(
+                    f"Deployment already belongs to {path.parent.name}: {', '.join(sorted(duplicates))}"
+                )
+        directory.mkdir(mode=0o700)
+        save_json(directory / "run.json", job)
     return _continue_run(directory, job, root=root, connection=connection, debug=debug)
 
 
@@ -266,7 +337,7 @@ def deploy(
     build_images: bool = False, images: Path | None = None,
     root: Path = ROOT, connection: Any = None, debug: bool = False,
     all_scenarios: bool = False, start_index: int = 1,
-    use_provider_vlans: bool | None = None,
+    use_provider_vlans: bool | None = None, deployment: str | None = None,
 ) -> Path:
     """Deploy one scenario or every configured scenario as isolated deployments."""
     return _start_run(
@@ -274,6 +345,7 @@ def deploy(
         tofu_parallelism=tofu_parallelism, build_images=build_images, images=images,
         root=root, connection=connection, debug=debug, all_scenarios=all_scenarios,
         start_index=start_index, use_provider_vlans=use_provider_vlans,
+        deployment=deployment,
     )
 
 
@@ -295,7 +367,7 @@ def _check_state_credentials() -> None:
             raise ValueError(f"{name} is required for --delete-states")
 
 
-def destroy(
+def _destroy_unlocked(
     target: str = "latest", *, deployment: str | None = None, copies: int | None = None,
     prefix: str = "lab", parallel_copies: int | None = None,
     tofu_parallelism: int | None = None, delete_states: bool = False,
@@ -315,12 +387,7 @@ def destroy(
     if saved_run:
         if copies is not None or prefix != "lab":
             raise ValueError("Saved runs cannot be combined with --copies or --prefix")
-        directory = resume_directory(root / "runs", target)
-        job = json.loads((directory / "run.json").read_text())
-        if job["action"] == "build":
-            raise ValueError("Build-only runs have no infrastructure to destroy")
-        if deployment is not None and deployment not in job["deployments"]:
-            raise ValueError(f"Unknown deployment in {directory.name}: {deployment}")
+        directory, job, _ = select_deployments(target, deployment, root=root)
         units = job.get("scenario_deployments") or job.get("units") or scenario_units(root, job["scenario"])
         selected = [deployment] if deployment is not None else job["deployments"]
         destroyed = set(job.get("destroyed_deployments", []))
@@ -382,6 +449,99 @@ def destroy(
             job["states_deleted"] = True
             save_json(directory / "run.json", job)
     return directory
+
+def destroy(
+    target: str = "latest", *, deployment: str | None = None, copies: int | None = None,
+    prefix: str = "lab", parallel_copies: int | None = None,
+    tofu_parallelism: int | None = None, delete_states: bool = False,
+    root: Path = ROOT, debug: bool = False,
+) -> Path:
+    """Destroy only the requested saved run or one of its deployments."""
+    if target == "latest" or target.startswith("run-"):
+        directory = resume_directory(root / "runs", target)
+        with _run_lock(directory):
+            target = directory.name
+            return _destroy_unlocked(
+                target, deployment=deployment, copies=copies, prefix=prefix,
+                parallel_copies=parallel_copies, tofu_parallelism=tofu_parallelism,
+                delete_states=delete_states, root=root, debug=debug,
+            )
+    return _destroy_unlocked(
+        target, deployment=deployment, copies=copies, prefix=prefix,
+        parallel_copies=parallel_copies, tofu_parallelism=tofu_parallelism,
+        delete_states=delete_states, root=root, debug=debug,
+    )
+
+
+def _change_power(
+    target: str, action: str, *, deployment: str | None, root: Path, connection: Any,
+) -> Path:
+    directory = resume_directory(root / "runs", target)
+    with _run_lock(directory):
+        _, job, names = select_deployments(directory.name, deployment, root=root)
+        if not job.get("complete") or not job.get("deployed"):
+            raise ValueError("Run must be fully deployed before shelving or unshelving")
+        destroyed = set(job.get("destroyed_deployments", []))
+        if job.get("destroyed") or (deployment is not None and deployment in destroyed):
+            raise ValueError("Cannot change power state of a destroyed deployment")
+        names = [name for name in names if name not in destroyed]
+        if not names:
+            raise ValueError("No active deployments remain in this run")
+        conn = connection if connection is not None else connect()
+        servers = list(conn.compute.servers())
+        todo = []
+        allowed = {"ACTIVE", "SHUTOFF", "PAUSED", "SUSPENDED"} if action == "shelve" else {
+            "SHELVED", "SHELVED_OFFLOADED"
+        }
+        no_op = {"SHELVED", "SHELVED_OFFLOADED"} if action == "shelve" else {"ACTIVE"}
+        for name in names:
+            matched = [server for server in servers if server.name.startswith(name + "-")]
+            if not matched:
+                raise ValueError(f"No OpenStack servers found for {name}")
+            if len({server.name for server in matched}) != len(matched):
+                raise ValueError(f"Duplicate OpenStack server names for {name}")
+            for server in matched:
+                state = server.status.upper()
+                if state in no_op:
+                    continue
+                if state not in allowed:
+                    raise ValueError(f"{server.name} is {state}; cannot {action}")
+                todo.append(server)
+        print(f"{action.capitalize()} {len(todo)} VM(s) in {len(names)} deployment(s) from {directory.name}")
+        for server in todo:
+            getattr(conn.compute, f"{action}_server")(server.id)
+        # Nova actions are asynchronous; wait before reporting completion.
+        for server in todo:
+            if action == "unshelve":
+                conn.compute.wait_for_server(server, status="ACTIVE", failures=["ERROR"], interval=5, wait=900)
+                continue
+            deadline = time.monotonic() + 900
+            while True:
+                state = conn.compute.get_server(server.id).status.upper()
+                if state in {"SHELVED", "SHELVED_OFFLOADED"}:
+                    break
+                if state == "ERROR":
+                    raise AttackBedError(f"{server.name}: shelving failed (ERROR)")
+                if time.monotonic() >= deadline:
+                    raise AttackBedError(f"{server.name}: shelving timed out")
+                time.sleep(5)
+        print(f"{action.capitalize()} complete")
+        return directory
+
+
+def shelve(
+    target: str = "latest", *, deployment: str | None = None,
+    root: Path = ROOT, connection: Any = None,
+) -> Path:
+    return _change_power(target, "shelve", deployment=deployment, root=root, connection=connection)
+
+
+def unshelve(
+    target: str = "latest", *, deployment: str | None = None,
+    root: Path = ROOT, connection: Any = None,
+) -> Path:
+    return _change_power(target, "unshelve", deployment=deployment, root=root, connection=connection)
+
 
 def plan(
     scenario: str, *, copies: int = 1, prefix: str = "lab", parallel_copies: int = 4,
