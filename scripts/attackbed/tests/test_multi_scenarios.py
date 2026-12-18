@@ -154,32 +154,24 @@ def test_destroy_one_deployment_defaults_to_latest_run(tmp_path: Path) -> None:
 
 
 
-def test_destroy_requires_exact_confirmation(tmp_path: Path) -> None:
+def test_destroy_one_deployment_without_prompt(tmp_path: Path) -> None:
     workspace(tmp_path)
     with patch.object(deploy, "run_deployments", return_value=0) as runner, \
          patch.object(api, "write_ssh_config"):
-        run = api.deploy("core", copies=2, root=tmp_path, connection=connection())
+        api.deploy("core", copies=2, root=tmp_path, connection=connection())
         runner.reset_mock()
-        with patch("builtins.input", return_value="wrong"):
-            with pytest.raises(ValueError, match="cancelled"):
-                cli.main(["destroy", "-d", "lab-002"], tmp_path)
-        runner.assert_not_called()
-        with patch("builtins.input", return_value="lab-002"):
+        with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
             assert cli.main(["destroy", "-d", "lab-002"], tmp_path) == 0
         assert runner.call_args.args[2] == ["lab-002"]
 
 
-def test_destroy_whole_run_requires_its_exact_id(tmp_path: Path) -> None:
+def test_destroy_whole_run_without_prompt(tmp_path: Path) -> None:
     workspace(tmp_path)
     with patch.object(deploy, "run_deployments", return_value=0) as runner, \
          patch.object(api, "write_ssh_config"):
         run = api.deploy("core", copies=2, root=tmp_path, connection=connection())
         runner.reset_mock()
-        with patch("builtins.input", return_value="lab-012"):
-            with pytest.raises(ValueError, match="cancelled"):
-                cli.main(["destroy", run.name], tmp_path)
-        runner.assert_not_called()
-        with patch("builtins.input", return_value=f"destroy {run.name}"):
+        with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
             assert cli.main(["destroy", run.name], tmp_path) == 0
         assert runner.call_args.args[2] == ["lab-001", "lab-002"]
 
