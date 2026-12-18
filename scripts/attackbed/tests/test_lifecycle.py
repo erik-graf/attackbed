@@ -49,6 +49,23 @@ def test_shelve_targets_only_one_deployment(tmp_path: Path) -> None:
     assert json.loads((run / "run.json").read_text())["destroyed_deployments"] == []
 
 
+def test_shelve_and_unshelve_find_older_run_by_lab_id(tmp_path: Path) -> None:
+    older = saved_run(tmp_path)
+    newer = tmp_path / "runs" / "run-20261217-new"
+    newer.mkdir()
+    api.save_json(newer / "run.json", {
+        "action": "deploy", "deployments": ["lab-013"],
+        "deployed": True, "complete": True,
+    })
+    shelve_conn = cloud(("lab-012-mgmt", "ACTIVE"), ("lab-013-mgmt", "ACTIVE"))
+    assert api.shelve(deployment="lab-012", root=tmp_path, connection=shelve_conn) == older
+    shelve_conn.compute.shelve_server.assert_called_once_with("0")
+
+    unshelve_conn = cloud(("lab-012-mgmt", "SHELVED"), ("lab-013-mgmt", "SHELVED"))
+    assert api.unshelve(deployment="lab-012", root=tmp_path, connection=unshelve_conn) == older
+    unshelve_conn.compute.unshelve_server.assert_called_once_with("0")
+
+
 def test_unshelve_run_skips_active_and_destroyed_deployments(tmp_path: Path) -> None:
     saved_run(tmp_path, destroyed=["lab-001"])
     conn = cloud(("lab-001-mgmt", "SHELVED"), ("lab-012-mgmt", "SHELVED_OFFLOADED"),

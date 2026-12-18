@@ -131,6 +131,70 @@ def test_state_cleanup_uses_each_scenarios_unit_list(tmp_path: Path) -> None:
     ]
 
 
+def test_deployment_id_finds_older_run_and_can_be_reused(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    with patch.object(deploy, "run_deployments", return_value=0) as runner, \
+         patch.object(api, "write_ssh_config"):
+        original = api.deploy("core", deployment="lab-012", root=tmp_path, connection=connection())
+        newer = api.deploy("core", deployment="lab-013", root=tmp_path, connection=connection())
+        with pytest.raises(ValueError, match="already belongs"):
+            api.deploy("core", deployment="lab-012", root=tmp_path, connection=connection())
+        runner.reset_mock()
+        assert cli.main(["destroy", "-d", "lab-012"], tmp_path) == 0
+        assert runner.call_args.kwargs["run_dir"] == original
+        assert runner.call_args.args[2] == ["lab-012"]
+        assert json.loads((original / "run.json").read_text())["destroyed_deployments"] == ["lab-012"]
+        assert not json.loads((newer / "run.json").read_text()).get("destroyed")
+        recreated = api.deploy("core", deployment="lab-012", root=tmp_path, connection=connection())
+        assert recreated not in (original, newer)
+
+
+def test_ambiguous_lab_id_fails_without_terragrunt(tmp_path: Path) -> None:
+    for suffix in ("a", "b"):
+        directory = tmp_path / "runs" / f"run-20261218-{suffix}"
+        directory.mkdir(parents=True)
+        api.save_json(directory / "run.json", {
+            "action": "deploy", "deployments": ["lab-012"],
+            "units": ["bootstrap"], "deployed": True,
+            "parallel_copies": 4, "tofu_parallelism": None,
+        })
+    with patch.object(deploy, "run_deployments") as runner:
+        with pytest.raises(ValueError, match="Ambiguous deployment lab-012"):
+            cli.main(["destroy", "-d", "lab-012"], tmp_path)
+        runner.assert_not_called()
+
+
+def test_bare_destroy_never_cascades_into_an_older_run(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    older = runs / "run-20261216-old"
+    newer = runs / "run-20261217-new"
+    for directory, name, destroyed in (
+        (older, "lab-011", False), (newer, "lab-012", True),
+    ):
+        directory.mkdir(parents=True)
+        api.save_json(directory / "run.json", {
+            "action": "deploy", "deployments": [name], "units": ["bootstrap"],
+            "parallel_copies": 4, "tofu_parallelism": None,
+            "deployed": not destroyed, "destroyed": destroyed,
+            "destroyed_deployments": [name] if destroyed else [],
+        })
+    with patch.object(deploy, "run_deployments") as runner:
+        assert cli.main(["destroy"], tmp_path) == 0
+        runner.assert_not_called()
+    assert not json.loads((older / "run.json").read_text())["destroyed"]
+
+
+def test_latest_run_selection_ignores_build_only_runs(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    with patch.object(deploy, "run_deployments", return_value=0), \
+         patch.object(api, "write_ssh_config"):
+        run = api.deploy("core", deployment="lab-012", root=tmp_path, connection=connection())
+    build_run = tmp_path / "runs" / "run-20991231-build"
+    build_run.mkdir()
+    api.save_json(build_run / "run.json", {"action": "build", "deployments": []})
+    assert api.select_deployments(root=tmp_path)[0] == run
+
+
 def test_destroy_one_deployment_defaults_to_latest_run(tmp_path: Path) -> None:
     workspace(tmp_path)
     with patch.object(deploy, "run_deployments", return_value=0) as runner, \
