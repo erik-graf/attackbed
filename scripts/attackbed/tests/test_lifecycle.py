@@ -103,22 +103,22 @@ def test_run_lock_blocks_concurrent_operations(tmp_path: Path) -> None:
             api.shelve(deployment="lab-012", root=tmp_path, connection=cloud())
 
 
-def test_exact_deployment_id_and_duplicate_guard(tmp_path: Path) -> None:
+def test_exact_deployment_id_can_be_reused_without_scanning_runs(tmp_path: Path) -> None:
     (tmp_path / "config").mkdir()
     (tmp_path / "config/config.yaml").write_text("scenarios:\n  core: [bootstrap]\nimage_recipes: {}\n")
     (tmp_path / "terragrunt/bootstrap/module").mkdir(parents=True)
     (tmp_path / "terragrunt/bootstrap/terragrunt.hcl").touch()
     conn = SimpleNamespace(image=SimpleNamespace(images=lambda: []))
     with patch.object(api.terragrunt, "run_deployments", return_value=0), \
-         patch.object(api, "write_ssh_config"):
-        run = api.deploy("core", deployment="lab-012", root=tmp_path, connection=conn)
-        assert json.loads((run / "run.json").read_text())["deployments"] == ["lab-012"]
-        with pytest.raises(ValueError, match="already belongs"):
-            api.deploy("core", deployment="lab-012", root=tmp_path, connection=conn)
-        api.destroy(run.name, deployment="lab-012", root=tmp_path)
-        assert "lab-012" in json.loads((run / "run.json").read_text())["destroyed_deployments"]
-        new_run = api.deploy("core", deployment="lab-012", root=tmp_path, connection=conn)
-        assert new_run != run
+         patch.object(api, "write_ssh_config"), \
+         patch.object(api, "uuid4", side_effect=[
+             SimpleNamespace(hex="000001"), SimpleNamespace(hex="000002"),
+         ]):
+        first = api.deploy("core", deployment="lab-012", root=tmp_path, connection=conn)
+        second = api.deploy("core", deployment="lab-012", root=tmp_path, connection=conn)
+        assert first != second
+        assert api.select_deployments(deployment="lab-012", root=tmp_path)[0] == second
+        assert not json.loads((first / "run.json").read_text()).get("destroyed")
         with pytest.raises(ValueError, match="one scenario and one copy"):
             api.deploy("core", deployment="lab-013", copies=2, root=tmp_path, connection=conn)
 

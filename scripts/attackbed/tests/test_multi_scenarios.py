@@ -131,37 +131,50 @@ def test_state_cleanup_uses_each_scenarios_unit_list(tmp_path: Path) -> None:
     ]
 
 
-def test_deployment_id_finds_older_run_and_can_be_reused(tmp_path: Path) -> None:
+def test_deployment_id_uses_newest_matching_run_after_reuse(tmp_path: Path) -> None:
     workspace(tmp_path)
     with patch.object(deploy, "run_deployments", return_value=0) as runner, \
-         patch.object(api, "write_ssh_config"):
+         patch.object(api, "write_ssh_config"), \
+         patch.object(api, "uuid4", side_effect=[
+             SimpleNamespace(hex="000001"), SimpleNamespace(hex="000002"),
+             SimpleNamespace(hex="000003"),
+         ]):
         original = api.deploy("core", deployment="lab-012", root=tmp_path, connection=connection())
-        newer = api.deploy("core", deployment="lab-013", root=tmp_path, connection=connection())
-        with pytest.raises(ValueError, match="already belongs"):
-            api.deploy("core", deployment="lab-012", root=tmp_path, connection=connection())
+        unrelated = api.deploy("core", deployment="lab-013", root=tmp_path, connection=connection())
+        repeated = api.deploy("core", deployment="lab-012", root=tmp_path, connection=connection())
         runner.reset_mock()
         assert cli.main(["destroy", "-d", "lab-012"], tmp_path) == 0
-        assert runner.call_args.kwargs["run_dir"] == original
+        assert runner.call_args.kwargs["run_dir"] == repeated
         assert runner.call_args.args[2] == ["lab-012"]
-        assert json.loads((original / "run.json").read_text())["destroyed_deployments"] == ["lab-012"]
-        assert not json.loads((newer / "run.json").read_text()).get("destroyed")
-        recreated = api.deploy("core", deployment="lab-012", root=tmp_path, connection=connection())
-        assert recreated not in (original, newer)
+        assert json.loads((repeated / "run.json").read_text())["destroyed_deployments"] == ["lab-012"]
+        assert not json.loads((original / "run.json").read_text()).get("destroyed")
+        assert not json.loads((unrelated / "run.json").read_text()).get("destroyed")
+        runner.reset_mock()
+        assert cli.main(["destroy", "-d", "lab-012"], tmp_path) == 0
+        runner.assert_not_called()  # Never fall back to the older stale record.
 
 
-def test_ambiguous_lab_id_fails_without_terragrunt(tmp_path: Path) -> None:
-    for suffix in ("a", "b"):
-        directory = tmp_path / "runs" / f"run-20261218-{suffix}"
+def test_multiple_matching_records_select_latest_units(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    older = runs / "run-20261217-100000-a"
+    newer = runs / "run-20261218-100000-b"
+    for directory, units in (
+        (older, ["bootstrap"]), (newer, ["bootstrap", "videoserver"]),
+    ):
         directory.mkdir(parents=True)
         api.save_json(directory / "run.json", {
             "action": "deploy", "deployments": ["lab-012"],
-            "units": ["bootstrap"], "deployed": True,
+            "units": units, "deployed": True,
             "parallel_copies": 4, "tofu_parallelism": None,
         })
-    with patch.object(deploy, "run_deployments") as runner:
-        with pytest.raises(ValueError, match="Ambiguous deployment lab-012"):
-            cli.main(["destroy", "-d", "lab-012"], tmp_path)
+    with patch.object(deploy, "run_deployments", return_value=0) as runner:
+        assert cli.main(["destroy", "-d", "lab-012"], tmp_path) == 0
+        assert runner.call_args.kwargs["run_dir"] == newer
+        assert runner.call_args.args[1] == ["bootstrap", "videoserver"]
+        runner.reset_mock()
+        assert cli.main(["destroy", "-d", "lab-012"], tmp_path) == 0
         runner.assert_not_called()
+    assert "destroyed_deployments" not in json.loads((older / "run.json").read_text())
 
 
 def test_bare_destroy_never_cascades_into_an_older_run(tmp_path: Path) -> None:

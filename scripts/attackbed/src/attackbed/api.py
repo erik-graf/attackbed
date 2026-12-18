@@ -70,39 +70,23 @@ def resume_directory(runs: Path, requested: str) -> Path:
     return directory
 
 
-def _active_deployments(job: Mapping[str, Any]) -> set[str]:
-    if job.get("action") != "deploy" or job.get("destroyed"):
-        return set()
-    return set(job.get("deployments", [])) - set(job.get("destroyed_deployments", []))
-
-
 def select_deployments(
     target: str = "latest", deployment: str | None = None, *, root: Path = ROOT,
 ) -> tuple[Path, dict[str, Any], list[str]]:
-    """Find a lab's unique owning run; otherwise select the newest saved deployment run."""
+    """Use the newest matching run record; run metadata is not infrastructure ownership."""
     if target == "latest":
         matches = []
-        known = False
-        for path in sorted((root / "runs").glob("run-*/run.json")):
+        paths = (root / "runs").glob("run-*/run.json")
+        # Prefer the run timestamp, then file mtime for runs created in the same second.
+        for path in sorted(paths, key=lambda p: (p.parent.name[:19], p.stat().st_mtime_ns, p.parent.name)):
             saved = json.loads(path.read_text())
-            if saved.get("action") != "deploy":
-                continue
-            if deployment is None:
+            if saved.get("action") == "deploy" and (
+                deployment is None or deployment in saved.get("deployments", [])
+            ):
                 matches.append(path.parent)
-            elif deployment in saved.get("deployments", []):
-                known = True
-                if deployment in _active_deployments(saved):
-                    matches.append(path.parent)
-        if deployment is not None and len(matches) > 1:
-            runs = ", ".join(path.name for path in matches)
-            raise ValueError(f"Ambiguous deployment {deployment}: still active in {runs}")
         if not matches:
-            if deployment is None:
-                raise ValueError("No saved deployment runs")
-            if known:
-                raise ValueError(f"No active run for destroyed deployment {deployment}")
-            raise ValueError(f"Unknown deployment: {deployment}")
-        # A repeated whole-run destroy must not silently switch to an older run.
+            raise ValueError(f"Unknown deployment: {deployment}" if deployment else "No saved deployment runs")
+        # Include destroyed records, so retrying destroy never targets an older run.
         directory = matches[-1]
     else:
         directory = resume_directory(root / "runs", target)
@@ -339,18 +323,8 @@ def _start_run(
     if scenario_deployments:
         job["scenario_deployments"] = scenario_deployments
         job["completed_deployments"] = []
-    runs = root / "runs"
-    runs.mkdir(parents=True, mode=0o700, exist_ok=True)
-    with _run_lock(root, ".create.lock"):
-        for path in runs.glob("run-*/run.json"):
-            prior = json.loads(path.read_text())
-            duplicates = _active_deployments(prior).intersection(deployment_names)
-            if duplicates:
-                raise ValueError(
-                    f"Deployment already belongs to {path.parent.name}: {', '.join(sorted(duplicates))}"
-                )
-        directory.mkdir(mode=0o700)
-        save_json(directory / "run.json", job)
+    directory.mkdir(parents=True, mode=0o700)
+    save_json(directory / "run.json", job)
     return _continue_run(directory, job, root=root, connection=connection, debug=debug)
 
 
