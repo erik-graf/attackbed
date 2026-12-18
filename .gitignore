@@ -43,7 +43,6 @@ scripts/*/build/
 
 # Generated AttackBed CLI runs
 runs/
-/.create.lock
 
 # Legacy orchestrator output
 terragrunt/attackbed.log
