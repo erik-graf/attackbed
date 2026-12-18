@@ -98,6 +98,10 @@ def test_exact_deployment_id_and_duplicate_guard(tmp_path: Path) -> None:
         assert json.loads((run / "run.json").read_text())["deployments"] == ["lab-012"]
         with pytest.raises(ValueError, match="already belongs"):
             api.deploy("core", deployment="lab-012", root=tmp_path, connection=conn)
+        api.destroy(run.name, deployment="lab-012", root=tmp_path)
+        assert "lab-012" in json.loads((run / "run.json").read_text())["destroyed_deployments"]
+        new_run = api.deploy("core", deployment="lab-012", root=tmp_path, connection=conn)
+        assert new_run != run
         with pytest.raises(ValueError, match="one scenario and one copy"):
             api.deploy("core", deployment="lab-013", copies=2, root=tmp_path, connection=conn)
 

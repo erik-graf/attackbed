@@ -11,7 +11,7 @@ uv run attackbed deploy videoserver -c 2
 uv run attackbed deploy videoserver -d lab-012
 uv run attackbed shelve -d lab-012
 uv run attackbed unshelve -d lab-012
-uv run attackbed destroy -d lab-012 --yes
+uv run attackbed destroy -d lab-012
 uv run --package attackbed-cli pytest scripts/attackbed/tests
 ```
 

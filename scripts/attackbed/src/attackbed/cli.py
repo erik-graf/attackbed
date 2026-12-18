@@ -89,7 +89,7 @@ def make_parser() -> argparse.ArgumentParser:
     )
     destroy_cmd.add_argument("--debug", action="store_true", help="Stream full Terragrunt output")
     destroy_cmd.add_argument(
-        "-y", "--yes", action="store_true", help="Skip interactive destroy confirmation",
+        "-y", "--yes", action="store_true", help="Compatibility flag; destroy never prompts",
     )
     destroy_cmd.add_argument(
         "-s", "--delete-states", action="store_true",
@@ -167,7 +167,7 @@ def main(argv: Sequence[str] | None = None, root: Path = api.ROOT) -> int:
         target = args.target
         if saved_run:
             directory, job, selected = api.select_deployments(target, args.deployment, root=root)
-            target = directory.name  # Pin latest before confirmation.
+            target = directory.name  # Pin latest before execution.
             names = [name for name in selected if name not in job.get("destroyed_deployments", [])
                      and not job.get("destroyed")]
         else:
@@ -175,14 +175,6 @@ def main(argv: Sequence[str] | None = None, root: Path = api.ROOT) -> int:
         print(f"Destroy {len(names)} deployment(s) from {target}:")
         for name in names:
             print(f"  {name}")
-        if names and not args.yes:
-            confirmation = args.deployment or f"destroy {target}"
-            try:
-                reply = input(f"Type '{confirmation}' to confirm: ")
-            except EOFError as exc:
-                raise ValueError("Confirmation required; pass --yes for automation") from exc
-            if reply != confirmation:
-                raise ValueError("Destroy cancelled")
         api.destroy(
             target, deployment=args.deployment, copies=args.copies, prefix=args.prefix,
             parallel_copies=args.parallel_copies, tofu_parallelism=args.tofu_parallelism,
