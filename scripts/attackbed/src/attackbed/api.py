@@ -70,11 +70,42 @@ def resume_directory(runs: Path, requested: str) -> Path:
     return directory
 
 
+def _active_deployments(job: Mapping[str, Any]) -> set[str]:
+    if job.get("action") != "deploy" or job.get("destroyed"):
+        return set()
+    return set(job.get("deployments", [])) - set(job.get("destroyed_deployments", []))
+
+
 def select_deployments(
     target: str = "latest", deployment: str | None = None, *, root: Path = ROOT,
 ) -> tuple[Path, dict[str, Any], list[str]]:
-    """Select exact saved deployments without searching or changing other runs."""
-    directory = resume_directory(root / "runs", target)
+    """Find a lab's unique owning run; otherwise select the newest saved deployment run."""
+    if target == "latest":
+        matches = []
+        known = False
+        for path in sorted((root / "runs").glob("run-*/run.json")):
+            saved = json.loads(path.read_text())
+            if saved.get("action") != "deploy":
+                continue
+            if deployment is None:
+                matches.append(path.parent)
+            elif deployment in saved.get("deployments", []):
+                known = True
+                if deployment in _active_deployments(saved):
+                    matches.append(path.parent)
+        if deployment is not None and len(matches) > 1:
+            runs = ", ".join(path.name for path in matches)
+            raise ValueError(f"Ambiguous deployment {deployment}: still active in {runs}")
+        if not matches:
+            if deployment is None:
+                raise ValueError("No saved deployment runs")
+            if known:
+                raise ValueError(f"No active run for destroyed deployment {deployment}")
+            raise ValueError(f"Unknown deployment: {deployment}")
+        # A repeated whole-run destroy must not silently switch to an older run.
+        directory = matches[-1]
+    else:
+        directory = resume_directory(root / "runs", target)
     job = json.loads((directory / "run.json").read_text())
     if job.get("action") != "deploy":
         raise ValueError("Build-only runs have no infrastructure")
@@ -313,10 +344,7 @@ def _start_run(
     with _run_lock(root, ".create.lock"):
         for path in runs.glob("run-*/run.json"):
             prior = json.loads(path.read_text())
-            if prior.get("destroyed"):
-                continue
-            active = set(prior.get("deployments", [])) - set(prior.get("destroyed_deployments", []))
-            duplicates = active.intersection(deployment_names)
+            duplicates = _active_deployments(prior).intersection(deployment_names)
             if duplicates:
                 raise ValueError(
                     f"Deployment already belongs to {path.parent.name}: {', '.join(sorted(duplicates))}"
@@ -458,7 +486,7 @@ def destroy(
 ) -> Path:
     """Destroy only the requested saved run or one of its deployments."""
     if target == "latest" or target.startswith("run-"):
-        directory = resume_directory(root / "runs", target)
+        directory, _, _ = select_deployments(target, deployment, root=root)
         with _run_lock(directory):
             target = directory.name
             return _destroy_unlocked(
@@ -476,7 +504,7 @@ def destroy(
 def _change_power(
     target: str, action: str, *, deployment: str | None, root: Path, connection: Any,
 ) -> Path:
-    directory = resume_directory(root / "runs", target)
+    directory, _, _ = select_deployments(target, deployment, root=root)
     with _run_lock(directory):
         _, job, names = select_deployments(directory.name, deployment, root=root)
         if not job.get("complete") or not job.get("deployed"):
