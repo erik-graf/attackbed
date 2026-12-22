@@ -4,7 +4,7 @@ Import and call build(), deploy(), resume(), destroy(), or plan() without argpar
 Each completed call returns its run directory; operational failures raise exceptions.
 """
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal, Mapping, Sequence
@@ -477,9 +477,12 @@ def destroy(
 
 def _change_power(
     target: str, action: str, *, deployment: str | None, root: Path, connection: Any,
+    no_lock: bool = False,
 ) -> Path:
+    if no_lock and deployment is None:
+        raise ValueError("--no-lock requires --deployment")
     directory, _, _ = select_deployments(target, deployment, root=root)
-    with _run_lock(directory):
+    with (nullcontext() if no_lock else _run_lock(directory)):
         _, job, names = select_deployments(directory.name, deployment, root=root)
         if not job.get("complete") or not job.get("deployed"):
             raise ValueError("Run must be fully deployed before shelving or unshelving")
@@ -533,16 +536,20 @@ def _change_power(
 
 def shelve(
     target: str = "latest", *, deployment: str | None = None,
-    root: Path = ROOT, connection: Any = None,
+    root: Path = ROOT, connection: Any = None, no_lock: bool = False,
 ) -> Path:
-    return _change_power(target, "shelve", deployment=deployment, root=root, connection=connection)
+    return _change_power(
+        target, "shelve", deployment=deployment, root=root, connection=connection, no_lock=no_lock,
+    )
 
 
 def unshelve(
     target: str = "latest", *, deployment: str | None = None,
-    root: Path = ROOT, connection: Any = None,
+    root: Path = ROOT, connection: Any = None, no_lock: bool = False,
 ) -> Path:
-    return _change_power(target, "unshelve", deployment=deployment, root=root, connection=connection)
+    return _change_power(
+        target, "unshelve", deployment=deployment, root=root, connection=connection, no_lock=no_lock,
+    )
 
 
 def plan(

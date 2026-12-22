@@ -101,6 +101,10 @@ def make_parser() -> argparse.ArgumentParser:
         command.add_argument("run_id", nargs="?", default="latest", help="RUN_ID (default: latest)")
         command.add_argument("-d", "--deployment", type=deployment_name, metavar="ID",
                              help="Only act on this deployment")
+        command.add_argument(
+            "-L", "--no-lock", action="store_true",
+            help="Bypass run lock for one deployment (-d required)",
+        )
         command.add_argument("--debug", action="store_true", help="Show detailed diagnostics")
 
     # Show every command's flags in top-level --help, without duplicating descriptions.
@@ -155,7 +159,11 @@ def main(argv: Sequence[str] | None = None, root: Path = api.ROOT) -> int:
     elif args.action == "resume":
         api.resume(args.run_id, root=root, debug=args.debug)
     elif args.action in ("shelve", "unshelve"):
-        getattr(api, args.action)(args.run_id, deployment=args.deployment, root=root)
+        if args.no_lock and args.deployment is None:
+            parser.error("--no-lock requires --deployment")
+        getattr(api, args.action)(
+            args.run_id, deployment=args.deployment, root=root, no_lock=args.no_lock,
+        )
     elif args.action == "destroy":
         saved_run = args.target == "latest" or args.target.startswith("run-")
         if saved_run and (args.copies is not None or args.prefix != "lab"):

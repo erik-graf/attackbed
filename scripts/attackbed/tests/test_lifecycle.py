@@ -103,6 +103,37 @@ def test_run_lock_blocks_concurrent_operations(tmp_path: Path) -> None:
             api.shelve(deployment="lab-012", root=tmp_path, connection=cloud())
 
 
+@pytest.mark.parametrize(
+    ("action", "status"),
+    [("shelve", "ACTIVE"), ("unshelve", "SHELVED")],
+)
+def test_no_lock_allows_individual_operations_during_run_lock(
+    tmp_path: Path, action: str, status: str,
+) -> None:
+    directory = saved_run(tmp_path)
+    conn = cloud(("lab-012-mgmt", status))
+    with api._run_lock(directory):
+        assert getattr(api, action)(
+            deployment="lab-012", root=tmp_path, connection=conn, no_lock=True,
+        ) == directory
+    getattr(conn.compute, f"{action}_server").assert_called_once_with("0")
+
+
+def test_no_lock_requires_deployment(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="requires --deployment"):
+        api.shelve(no_lock=True, root=tmp_path)
+    with pytest.raises(SystemExit):
+        cli.main(["unshelve", "-L"], tmp_path)
+
+
+def test_cli_no_lock_short_and_long_flags(tmp_path: Path) -> None:
+    for action, flag in (("shelve", "-L"), ("unshelve", "--no-lock")):
+        with patch.object(api, action) as operator:
+            assert cli.main([action, "-d", "lab-012", flag], tmp_path) == 0
+            assert operator.call_args.kwargs["deployment"] == "lab-012"
+            assert operator.call_args.kwargs["no_lock"] is True
+
+
 def test_exact_deployment_id_can_be_reused_without_scanning_runs(tmp_path: Path) -> None:
     (tmp_path / "config").mkdir()
     (tmp_path / "config/config.yaml").write_text("scenarios:\n  core: [bootstrap]\nimage_recipes: {}\n")
