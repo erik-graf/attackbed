@@ -18,6 +18,7 @@ uv run attackbed resume                          # Resume latest run
 uv run attackbed resume RUN_ID
 uv run attackbed shelve -d lab-012             # Find and shelve lab-012 in its saved run
 uv run attackbed unshelve -d lab-012           # Find and unshelve lab-012 in its saved run
+uv run attackbed unshelve -d lab-013 -L        # Bypass run lock for this lab only
 uv run attackbed shelve RUN_ID                # Shelve all VMs in a saved run
 uv run attackbed unshelve RUN_ID              # Unshelve all VMs in a saved run
 uv run attackbed destroy -d lab-002           # Find and destroy only lab-002
@@ -43,7 +44,8 @@ Top-level `attackbed --help` lists options for all commands; `attackbed ACTION -
 - Deploy and destroy run without confirmation. Destroy prints all affected deployment IDs before acting. With `-d`, the CLI uses the **newest saved run containing that deployment**, even if older runs also mention it. Without `-d`, `latest` selects the newest saved deployment run. Destroyed runs remain selectable for idempotent retries, preventing accidental fallback to an older run. `destroy SCENARIO -c N` is the legacy scenario/copies mode and does **not** update saved run metadata. A bare prefix such as `destroy lab` is not a run ID.
 - Individual destroys update `destroyed_deployments` in `run.json`; later run destroys skip those labs, and resume never recreates them. Run records are execution history, not an ownership registry; creation does not scan historical runs for duplicate deployment IDs. Reusing an active ID for a different scenario is unsupported and the user's responsibility.
 - `shelve` and `unshelve` act on all VMs of either the entire saved run or just `-d ID`, skipping VMs already in the requested state and labs that were destroyed. They validate all selected VMs before sending requests and wait for state changes. They retain Terraform state, networks and floating IP allocations.
-- Operations on the same saved run are locked against concurrent CLI processes. Deployment commands resolve their run automatically from the ID; for whole-run operations, `latest` selects the most recent saved deployment run.
+- `-L, --no-lock` (shelve and unshelve only, requires `-d ID`): bypass the run lock so independent labs from one run can be operated on simultaneously. Use only when no other operation (especially destroy) is targeting that lab. This does **not** delete or release an existing lock.
+- Operations on the same saved run are locked against concurrent CLI processes by default. Deployment commands resolve their run automatically from the ID; for whole-run operations, `latest` selects the most recent saved deployment run.
 - `-s, --delete-states` (destroy only): clean up empty GitLab Terraform states after successful destroy. Without it, states are retained. You can add the flag to an already-destroyed run to clean up later.
 - Resume continues the original action; resuming a `build` never deploys.
 
