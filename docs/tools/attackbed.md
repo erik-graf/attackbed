@@ -54,7 +54,7 @@ Top-level `attackbed --help` lists options for all commands; `attackbed ACTION -
 
 ## Configuration
 
-`config/config.yaml` holds two sections: `scenarios` selects Terragrunt units, and `image_recipes` maps Terraform image variables to Packer directories. The CLI builds each required recipe once, or selects the latest active Glance image by recipe `image_name` prefix. Image variables without a Packer recipe use their Terragrunt defaults.
+`config/config.yaml` holds two sections: `scenarios` selects Terragrunt units, and `image_recipes` maps Terraform image variables to Packer directories. The CLI builds each required recipe once, or, by default, uses image names configured in `terragrunt/terraform.tfvars` and `terragrunt/defaults.tfvars` before falling back to the latest active Glance image matching the Packer recipe `image_name` prefix. `terraform.tfvars` overrides `defaults.tfvars`; the CLI only searches Glance for image variables missing from both files. Explicit `--build` and `--images` select images independently of tfvars and override their image values. Image variables without a Packer recipe always use Terragrunt settings.
 
 On the project/honeypot branch, attack scenarios use the `kali_attacker` unit instead of `attacker`. Each Kali VM gets a floating IP and boots from the existing `KaliAttacker` Glance image with the `tu_honeypot` keypair. Its cloud-init creates the `ansible` user. The CLI is unchanged: its generated SSH configuration still assumes `ubuntu` and a management-host jump for the attacker, so connect to Kali directly as `ansible` using the assigned floating IP until the Ansible configuration workflow is finalized. Kali Ansible roles are not run by the deployment CLI.
 

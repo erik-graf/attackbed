@@ -13,6 +13,7 @@ import fcntl
 import json
 import os
 import re
+import sys
 import time
 
 import yaml
@@ -21,7 +22,7 @@ from . import deploy as terragrunt
 from .arguments import deployment_selection
 from .records import deployment_lock, ensure_records, read_record, update_record, file_lock
 from .errors import AttackBedError
-from .images import active_image, build_image, latest_images, required_recipes
+from .images import active_image, build_image, configured_images, latest_images, required_recipes
 from .ssh import render_ssh_config, write_ssh_config
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -241,6 +242,10 @@ def _continue_run_unlocked(
     print(f"Run: {directory}", flush=True)
     conn = connection if connection is not None else connect()
     recipes = required_recipes(root, job["units"])
+    if job["mode"] == "latest":
+        # Explicit tfvars values take precedence; Terragrunt supplies them directly.
+        configured = configured_images(root)
+        recipes = {role: recipe for role, recipe in recipes.items() if role not in configured}
     images_file = directory / "images.json"
 
     # Packer and initial image selection are shared by the batch. Deployment
@@ -261,7 +266,14 @@ def _continue_run_unlocked(
                 _save_images(directory, images)
         elif not images_file.exists():
             if job["mode"] == "latest":
-                images = latest_images(conn, root, recipes)
+                if recipes:
+                    print(
+                        "Warning: image variables not set in terragrunt/defaults.tfvars "
+                        "or terragrunt/terraform.tfvars: " + ", ".join(sorted(recipes)) +
+                        "; falling back to automatic Glance image discovery.",
+                        file=sys.stderr, flush=True,
+                    )
+                images = latest_images(conn, root, recipes) if recipes else {}
             else:
                 images = json.loads(Path(job["source_images"]).read_text())
             images = {role: active_image(conn, images[role]["id"]) for role in recipes}

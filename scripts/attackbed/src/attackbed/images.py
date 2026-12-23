@@ -30,6 +30,19 @@ def required_recipes(root: Path, units: Sequence[str]) -> dict[str, str]:
     return {name: recipes[name] for name in selected}
 
 
+def configured_images(root: Path) -> set[str]:
+    """Image variables assigned in Terragrunt tfvars (Terragrunt resolves their values)."""
+    selected: set[str] = set()
+    for filename in ("defaults.tfvars", "terraform.tfvars"):
+        path = root / "terragrunt" / filename
+        if path.is_file():
+            selected.update(re.findall(
+                r'(?m)^[ \t]*([A-Za-z_]\w*_image)[ \t]*=[ \t]*"(?:\\.|[^"\\])*"',
+                path.read_text(),
+            ))
+    return selected
+
+
 def recipe_config(root: Path, recipe: str, build: bool = False) -> dict[str, Any]:
     directory = root / "packer" / recipe
     example = directory / "default.json.example"
