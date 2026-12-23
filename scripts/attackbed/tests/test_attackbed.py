@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from attackbed import api, cli, deploy, images, ssh
 from attackbed.errors import AttackBedError, CommandError
+from attackbed.records import read_record
 
 
 def image(name, image_id, created):
@@ -107,10 +108,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(call.args[2], ["lab-001", "lab-002"])
         self.assertEqual(call.kwargs["tofu_parallelism"], 3)
         self.assertTrue(Path(selections[0]).is_absolute())
-        directory = next((self.root / "runs").iterdir())
+        directory = next((self.root / "runs").glob("run-*"))
         self.assertEqual(call.kwargs["run_dir"], directory)
         self.assertTrue((directory / "logs/packer").is_dir())
-        self.assertTrue(json.loads((directory / "run.json").read_text())["complete"])
+        self.assertTrue(all(read_record(directory, name)["status"] == "deployed" for name in ("lab-001", "lab-002")))
         self.assertEqual(len(json.loads((directory / "images.json").read_text())), 2)
         tfvars = (directory / "images.tfvars").read_text()
         self.assertIn('corpdns_image = "atb-corpdns-1"', tfvars)
@@ -124,8 +125,8 @@ class WorkflowTests(unittest.TestCase):
                 cli.main(["deploy", "core"], self.root)
             self.images.append(image("atb-firewall-3", "44444444-4444-4444-4444-444444444444", "2026-04-01"))
             cli.main(["resume"], self.root)
-            self.assertEqual(ssh_write.call_count, 1)
-        directory = next((self.root / "runs").iterdir())
+            ssh_write.assert_not_called()  # SSH config is now derived on demand.
+        directory = next((self.root / "runs").glob("run-*"))
         self.assertEqual(json.loads((directory / "images.json").read_text())["inetfw_image"]["name"],
                          "atb-firewall-2")
 
@@ -155,12 +156,12 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(
                 cli.main(["deploy", "core", "--copies", "2", "--tofu-parallelism", "3"], self.root), 0,
             )
-            directory = next((self.root / "runs").iterdir())
+            directory = next((self.root / "runs").glob("run-*"))
             invoke.reset_mock()
             self.assertEqual(cli.main(["destroy", directory.name, "--yes"], self.root), 0)
             invoke.assert_called_once()
             args = invoke.call_args.args
-            self.assertEqual(args[1], ["bootstrap"])
+            self.assertEqual(args[1], {"lab-001": ["bootstrap"], "lab-002": ["bootstrap"]})
             self.assertEqual(args[2], ["lab-001", "lab-002"])
             self.assertEqual(args[3], "destroy")
             self.assertEqual(invoke.call_args.kwargs["tofu_parallelism"], 3)
@@ -170,10 +171,9 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(cli.main(["destroy", directory.name, "--yes"], self.root), 0)
             invoke.assert_not_called()
             connect.assert_called_once()
-        job = json.loads((directory / "run.json").read_text())
-        self.assertTrue(job["destroyed"])
-        self.assertFalse(job["deployed"])
-        self.assertFalse(job["states_deleted"])
+        self.assertTrue(all(read_record(directory, name)["status"] == "destroyed"
+                            for name in ("lab-001", "lab-002")))
+        self.assertFalse(read_record(directory, "lab-001")["states_deleted"])
         with self.assertRaisesRegex(ValueError, "destroyed"):
             cli.main(["resume", directory.name], self.root)
 
@@ -208,7 +208,7 @@ class WorkflowTests(unittest.TestCase):
                             run_dir=directory,
                         ), 0,
                     )
-        log = (directory / "logs/plan.log").read_text()
+        log = (directory / "deployments/lab-001/logs/plan.log").read_text()
         self.assertEqual(log.count("[lab-001/bootstrap] created resource\n"), 2)
         self.assertEqual(log.count("--- plan "), 2)
 
@@ -227,7 +227,7 @@ class WorkflowTests(unittest.TestCase):
              patch.object(api, "write_ssh_config") as ssh:
             with self.assertRaisesRegex(RuntimeError, "Packer failed"):
                 cli.main(["build", "core"], self.root)
-            directory = next((self.root / "runs").iterdir())
+            directory = next((self.root / "runs").glob("run-*"))
             self.assertEqual(cli.main(["resume", directory.name, "--debug"], self.root), 0)
             infra.assert_not_called()
             ssh.assert_not_called()
@@ -235,7 +235,7 @@ class WorkflowTests(unittest.TestCase):
         job = json.loads((directory / "run.json").read_text())
         self.assertEqual(job["action"], "build")
         self.assertTrue(job["complete"])
-        self.assertFalse(job["deployed"])
+        self.assertNotIn("deployed", job)
         self.assertEqual(job["deployments"], [])
         self.assertEqual(len(json.loads((directory / "images.json").read_text())), 2)
         with self.assertRaisesRegex(ValueError, "Build-only runs"):
@@ -357,7 +357,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(cli.main(["destroy", directory.name, "--delete-states", "--yes"], self.root), 0)
         invoke.assert_not_called()
         cleanup.assert_called_once()
-        self.assertTrue(json.loads((directory / "run.json").read_text())["states_deleted"])
+        self.assertTrue(read_record(directory, "lab-001")["states_deleted"])
 
     def test_delete_states_switch_is_forwarded_to_terragrunt(self):
         with patch.object(deploy, "run_deployments", return_value=0) as invoke:

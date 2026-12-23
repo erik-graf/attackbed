@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from .arguments import deployment_name, positive_int
 from .errors import AttackBedError, CommandError, redact
+from .records import deployment_lock
 
 LOGGER = logging.getLogger(__name__)
 
@@ -40,6 +41,7 @@ class TerragruntDeployment:
         self.debug = debug
         self.delete_states = delete_states
         self.env = dict(os.environ if env is None else env)
+        self.logger = logging.getLogger(f"{__name__}.{name}")
 
     def run_unit(self, unit: str, action: str) -> None:
         env = {**self.env, "ATTACKBED_DEPLOYMENT_ID": self.name}
@@ -56,7 +58,7 @@ class TerragruntDeployment:
         label = f"{self.name}/{unit}"
         stage = f"Terragrunt {action} for {label}"
         tail = deque(maxlen=40)
-        LOGGER.info("[%s] %s started", label, action)
+        self.logger.info("[%s] %s started", label, action)
         try:
             with subprocess.Popen(
                 command, cwd=self.root / unit, env=env, text=True,
@@ -65,7 +67,7 @@ class TerragruntDeployment:
                 assert process.stdout is not None
                 for line in process.stdout:
                     safe = redact(line.rstrip("\n"), env)
-                    LOGGER.debug("[%s] %s", label, safe)
+                    self.logger.debug("[%s] %s", label, safe)
                     tail.append(safe)
                 returncode = process.wait()
         except OSError as exc:
@@ -76,10 +78,10 @@ class TerragruntDeployment:
         if returncode:
             if not self.debug:
                 for line in tail:
-                    LOGGER.error("[%s] %s", label, line)
+                    self.logger.error("[%s] %s", label, line)
             raise CommandError(stage, command, returncode=returncode, log_path=self.log_path)
 
-        LOGGER.info("[%s] OK", label)
+        self.logger.info("[%s] OK", label)
 
     def run(self, action: str) -> None:
         order = reversed(self.units) if action == "destroy" else iter(self.units)
@@ -95,17 +97,19 @@ class TerragruntDeployment:
                 ) from exc
 
 
-def _configure_logging(log_path: Path, debug: bool) -> tuple[logging.Handler, logging.Handler]:
-    """Give all deployment threads the same thread-safe console and file handlers."""
-    LOGGER.setLevel(logging.DEBUG)
-    LOGGER.propagate = False
+def _configure_logging(
+    log_path: Path, debug: bool, logger: logging.Logger,
+) -> tuple[logging.Handler, logging.Handler]:
+    """Attach handlers to one deployment logger (never the shared module logger)."""
+    logger.setLevel(logging.DEBUG)
+    logger.propagate = False
     console = logging.StreamHandler(sys.stderr)
     console.setLevel(logging.DEBUG if debug else logging.INFO)
     file = logging.FileHandler(log_path, encoding="utf-8")
     file.setLevel(logging.DEBUG)
     for handler in (console, file):
         handler.setFormatter(logging.Formatter("%(message)s"))
-        LOGGER.addHandler(handler)
+        logger.addHandler(handler)
     return console, file
 
 
@@ -162,6 +166,7 @@ def run_deployments(
     debug: bool = False,
     env_override: Mapping[str, str] | None = None,
     on_success: Callable[[str], None] | None = None,
+    on_failure: Callable[[str, str], None] | None = None,
 ) -> int:
     """Orchestrate the specified units without parsing CLI arguments."""
     if action not in ("plan", "apply", "destroy"):
@@ -197,42 +202,42 @@ def run_deployments(
     if run_dir is None:
         run_id = "run-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:6]
         run_dir = root.parent / "runs" / run_id
-    log_dir = run_dir / "logs"
-    log_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
-    log_path = log_dir / f"{action}.log"
-    log_path.touch(mode=0o600, exist_ok=True)
-    log_path.chmod(0o600)
-
-    handlers = _configure_logging(log_path, debug)
-    try:
-        LOGGER.info("--- %s %s ---", action, datetime.now(timezone.utc).isoformat())
-
-        def worker(name: str) -> tuple[str, AttackBedError | None]:
-            deployment = TerragruntDeployment(
-                root, name, unit_sets[name], tofu_parallelism=tofu_parallelism,
-                log_path=log_path, debug=debug, env=env, delete_states=delete_states,
-            )
+    def worker(name: str) -> tuple[str, AttackBedError | None]:
+        with deployment_lock(run_dir.parent, name):
+            log_path = run_dir / "deployments" / name / "logs" / f"{action}.log"
+            log_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            log_path.touch(mode=0o600, exist_ok=True)
+            logger = logging.getLogger(f"{__name__}.{name}")
+            handlers = _configure_logging(log_path, debug, logger)
             try:
-                deployment.run(action)
-            except AttackBedError as exc:
-                LOGGER.error("[%s] FAILED: %s", name, redact(str(exc), env))
-                return name, exc
-            return name, None
-
-        results = []
-        with ThreadPoolExecutor(max_workers=parallel_copies) as executor:
-            futures = [executor.submit(worker, name) for name in dict.fromkeys(names)]
-            for future in as_completed(futures):
-                name, error = future.result()
-                results.append((name, error))
-                if error is None and on_success is not None:
+                logger.info("--- %s %s ---", action, datetime.now(timezone.utc).isoformat())
+                deployment = TerragruntDeployment(
+                    root, name, unit_sets[name], tofu_parallelism=tofu_parallelism,
+                    log_path=log_path, debug=debug, env=env, delete_states=delete_states,
+                )
+                try:
+                    deployment.run(action)
+                except AttackBedError as exc:
+                    message = redact(str(exc), env)
+                    logger.error("[%s] FAILED: %s", name, message)
+                    if on_failure is not None:
+                        on_failure(name, message)
+                    return name, exc
+                if on_success is not None:
                     on_success(name)
-        failures = [name for name, error in results if error is not None]
-        LOGGER.info("%d deployment(s) succeeded, %d failed", len(results) - len(failures), len(failures))
-    finally:
-        for handler in handlers:
-            LOGGER.removeHandler(handler)
-            handler.close()
+                return name, None
+            finally:
+                for handler in handlers:
+                    logger.removeHandler(handler)
+                    handler.close()
 
-    print(f"Log: {log_path}", flush=True)
+    with ThreadPoolExecutor(max_workers=parallel_copies) as executor:
+        futures = [executor.submit(worker, name) for name in dict.fromkeys(names)]
+        results = [future.result() for future in as_completed(futures)]
+
+    failures = [name for name, error in results if error is not None]
+    print(f"{len(results) - len(failures)} deployment(s) succeeded, {len(failures)} failed")
+    if failures:
+        print(f"Failed: {', '.join(failures)}")
+    print(f"Logs: {run_dir / 'deployments'}/*/logs/{action}.log", flush=True)
     return int(bool(failures))

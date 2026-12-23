@@ -107,10 +107,12 @@ def test_one_failed_terragrunt_copy_does_not_stop_other_copy(tmp_path: Path) -> 
 
     assert result == 1
     assert sorted(seen) == ["lab-001", "lab-002"]
-    log = (run_dir / "logs" / "apply.log").read_text()
-    assert "lab-001/bootstrap" in log
-    assert "lab-002/bootstrap" in log
-    assert "1 deployment(s) succeeded, 1 failed" in log
+    first = (run_dir / "deployments/lab-001/logs/apply.log").read_text()
+    second = (run_dir / "deployments/lab-002/logs/apply.log").read_text()
+    assert "lab-001/bootstrap" in first
+    assert "lab-002/bootstrap" in second
+    assert "lab-002/bootstrap" not in first
+    assert "lab-001/bootstrap" not in second
 
 
 def test_missing_terragrunt_binary_fails_with_context(tmp_path: Path) -> None:
@@ -127,7 +129,7 @@ def test_missing_terragrunt_binary_fails_with_context(tmp_path: Path) -> None:
         )
 
     assert result == 1
-    log = (run_dir / "logs" / "plan.log").read_text()
+    log = (run_dir / "deployments/lab-001/logs/plan.log").read_text()
     assert "Terragrunt plan for lab-001/bootstrap" in log
     assert "terragrunt" in log
 

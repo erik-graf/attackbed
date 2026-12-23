@@ -10,6 +10,7 @@ uv run attackbed build all                       # Build all required Packer ima
 uv run attackbed deploy core                     # Bootstrap only
 uv run attackbed deploy videoserver -c 2         # Two independent copies of Scenario 1
 uv run attackbed deploy videoserver -d lab-012   # One lab with exact deployment ID
+uv run attackbed deploy videoserver -d 13:21     # Inclusive range; 13,21 also works
 uv run attackbed deploy videoserver -b           # Build images before deploying
 uv run attackbed deploy videoserver -i runs/RUN_ID/images.json
 uv run attackbed deploy -a -v -p 7               # All seven attack scenarios in parallel; standard Neutron networks
@@ -18,7 +19,8 @@ uv run attackbed resume                          # Resume latest run
 uv run attackbed resume RUN_ID
 uv run attackbed shelve -d lab-012             # Find and shelve lab-012 in its saved run
 uv run attackbed unshelve -d lab-012           # Find and unshelve lab-012 in its saved run
-uv run attackbed unshelve -d lab-013 -L        # Bypass run lock for this lab only
+uv run attackbed unshelve -d 3,17 -p 5        # Unshelve lab-003 through lab-017, five at a time
+uv run attackbed destroy -d 13:21             # Destroy an inclusive range
 uv run attackbed shelve RUN_ID                # Shelve all VMs in a saved run
 uv run attackbed unshelve RUN_ID              # Unshelve all VMs in a saved run
 uv run attackbed destroy -d lab-002           # Find and destroy only lab-002
@@ -26,6 +28,7 @@ uv run attackbed destroy RUN_ID -d lab-002    # Select an explicit run
 uv run attackbed destroy RUN_ID              # Entire run; no confirmation prompt
 uv run attackbed destroy videoserver -c 2     # Legacy scenario/copies destroy
 uv run attackbed destroy RUN_ID -s               # Destroy and delete empty Terraform states
+uv run attackbed ssh-config -d 13:21 -o ssh_config # Generate SSH config on demand
 ```
 
 Top-level `attackbed --help` lists options for all commands; `attackbed ACTION --help` shows detailed usage for one command.
@@ -38,14 +41,14 @@ Top-level `attackbed --help` lists options for all commands; `attackbed ACTION -
 - `-n NAME, --prefix NAME`: deployment name prefix (default: `lab`).
 - `-I N, --start-index N`: starting numeric suffix for `-a`; use unused numbers (default: 1, max: 500).
 - `-b, --build` / `-i FILE, --images FILE`: build images first or use a saved image selection (mutually exclusive).
-- `-d, --deployment ID` (deploy, destroy, shelve, unshelve): target exactly one lab, e.g. `lab-012`. For deploy it creates one new run with that ID; it cannot be combined with multiple copies or all scenarios.
+- `-d, --deployment SELECTION` (deploy, destroy, shelve, unshelve, ssh-config): one lab (`lab-013` or `13`) or an inclusive range (`3:17`, `3,17`, `lab-003:lab-017`, `lab-003,lab-017`). Numeric shorthand uses the `lab-` prefix. Ranges cannot be combined with `-c`, `-a`, `-n`, or `-I` on deploy.
 - `--debug` (long form only): stream diagnostic output and tracebacks.
 - `-y, --yes` (destroy only): accepted for backward compatibility; no longer needed.
 - Deploy and destroy run without confirmation. Destroy prints all affected deployment IDs before acting. With `-d`, the CLI uses the **newest saved run containing that deployment**, even if older runs also mention it. Without `-d`, `latest` selects the newest saved deployment run. Destroyed runs remain selectable for idempotent retries, preventing accidental fallback to an older run. `destroy SCENARIO -c N` is the legacy scenario/copies mode and does **not** update saved run metadata. A bare prefix such as `destroy lab` is not a run ID.
-- Individual destroys update `destroyed_deployments` in `run.json`; later run destroys skip those labs, and resume never recreates them. Run records are execution history, not an ownership registry; creation does not scan historical runs for duplicate deployment IDs. Reusing an active ID for a different scenario is unsupported and the user's responsibility.
-- `shelve` and `unshelve` act on all VMs of either the entire saved run or just `-d ID`, skipping VMs already in the requested state and labs that were destroyed. They validate all selected VMs before sending requests and wait for state changes. They retain Terraform state, networks and floating IP allocations.
-- `-L, --no-lock` (shelve and unshelve only, requires `-d ID`): bypass the run lock so independent labs from one run can be operated on simultaneously. Use only when no other operation (especially destroy) is targeting that lab. This does **not** delete or release an existing lock.
-- Operations on the same saved run are locked against concurrent CLI processes by default. Deployment commands resolve their run automatically from the ID; for whole-run operations, `latest` selects the most recent saved deployment run.
+- Each deployment has its own `deployments/LAB_ID/state.json` with `pending`, `deployed`, or `destroyed` status. Successful labs are recorded independently, even if another lab fails. `resume` retries only incomplete applies; `destroy` retries only incomplete destroys. Reusing an active deployment ID for a different scenario is unsupported and the user's responsibility.
+- `shelve` and `unshelve` operate on each selected deployment independently, skipping VMs already in the requested state. Different labs can run concurrently via `-p N`. They retain Terraform state, networks, and floating IPs.
+- Operation locks are per deployment ID in `runs/.locks/`. They release automatically when the process exits, allow different labs to run concurrently, and reject conflicting operations on one lab. The old `-L` bypass flag is removed.
+- `ssh-config` derives SSH aliases from currently deployed labs and live OpenStack addresses. It prints to stdout or writes a specified `-o FILE`; no shared `ssh_config` is rewritten during deployment.
 - `-s, --delete-states` (destroy only): clean up empty GitLab Terraform states after successful destroy. Without it, states are retained. You can add the flag to an already-destroyed run to clean up later.
 - Resume continues the original action; resuming a `build` never deploys.
 
@@ -65,11 +68,11 @@ For provider vRack networks, `use_provider_vlans = true` in `terragrunt/defaults
 
 ## Runs and networking
 
-Each invocation saves `runs/RUN_ID/run.json`, image selections in `images.json`, and corresponding image-name assignments in `images.tfvars` (for example, `inetfw_image = "atb-firewall-..."`). `images.tfvars` is a run artifact; Terragrunt continues using `images.json` for automatic selection. The image artifacts are updated as individual builds succeed and retained on resume. Logs are stored under `logs/` (`packer/RECIPE.log`, `apply.log`, `destroy.log`). Packer logs include `ansible-galaxy` and `packer init` output, including failures. Terragrunt logs record the command output from all deployment threads. Errors exit nonzero; already-running copies are allowed to finish and the summary reports failures. Retries append. Successful deployment also writes `ssh_config`. Each host uses its OpenStack keypair name as `IdentityFile ~/.ssh/KEY_NAME`; keep the private key under that filename locally. Build-only runs create no OpenStack deployment VMs. A saved image selection can be reused with `deploy --images`.
+Each invocation saves a mostly immutable `runs/RUN_ID/run.json` manifest, image selections in `images.json`, and image-name assignments in `images.tfvars`. The latter is a run artifact; Terragrunt consumes `images.json`. Deployment statuses and unit lists live in `deployments/LAB_ID/state.json`. Logs are separate at `deployments/LAB_ID/logs/{apply,destroy,plan}.log`; retries append. Packer output remains under `logs/packer/`. Failed operations exit nonzero while other selected deployments can finish. Existing runs using the old `run.json` status format are automatically given per-deployment records on first access, without modifying their historical manifest. An SSH config is generated only when requested. Each host uses its OpenStack keypair as `IdentityFile ~/.ssh/KEY_NAME`. Build-only runs create no OpenStack VMs. A saved image selection can be reused via `--images`.
 
 Bootstrap creates five vRack networks per deployment with VLANs `1000 + (N - 1) * 5` through `+4`, where `N` is the deployment ID's three-digit suffix (`001`–`500`). **Prefixes do not isolate VLANs:** `lab-001` and `test-001` collide. Do not reuse suffixes within the same vRack. Use the same scenario when destroying, including after partial failures.
 
-Multi-scenario runs record completed deployments individually. `resume RUN_ID` retries only failed/incomplete scenarios, and `destroy RUN_ID` uses each scenario's saved unit list. Use `--start-index` and a different prefix or nonoverlapping suffix range for subsequent batches; the CLI does not automatically discover existing VLAN allocations or Terraform states.
+All deployments, whether created through `-c`, `-d`, or `-a`, now record progress independently. `resume RUN_ID` retries only incomplete applies; `destroy RUN_ID` uses each lab's saved unit list. Use `--start-index` and a different prefix or nonoverlapping suffix range for subsequent batches; the CLI does not automatically discover existing VLAN allocations or Terraform states.
 
 GitLab Terraform states remain after normal destroy. With `--delete-states`, the orchestrator deletes only empty states following successful destruction, refusing to delete states that still track managed resources. Glance images and logs remain.
 

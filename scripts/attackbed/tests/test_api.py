@@ -9,6 +9,7 @@ import pytest
 
 from attackbed import api, deploy as terragrunt
 from attackbed.errors import AttackBedError
+from attackbed.records import read_record
 
 
 def workspace(root: Path) -> None:
@@ -92,14 +93,14 @@ def test_python_api_deploy_resume_preserves_selected_image_names(tmp_path: Path)
          patch.object(api, "write_ssh_config"):
         with pytest.raises(AttackBedError, match="Terragrunt apply failed"):
             api.deploy("core", root=tmp_path, connection=connection, copies=2)
-        run = next((tmp_path / "runs").iterdir())
+        run = next((tmp_path / "runs").glob("run-*"))
         assert 'inetfw_image = "atb-firewall-1"' in (run / "images.tfvars").read_text()
         completed = api.resume(run.name, root=tmp_path, connection=connection)
 
     assert completed == run
     assert runner.call_count == 2
     assert runner.call_args.args[2] == ["lab-001", "lab-002"]
-    assert json.loads((run / "run.json").read_text())["complete"]
+    assert all(read_record(run, name)["status"] == "deployed" for name in ("lab-001", "lab-002"))
 
 
 def test_image_tfvars_escapes_quotes_and_backslashes(tmp_path: Path) -> None:

@@ -11,16 +11,22 @@ uv run attackbed deploy videoserver -c 2
 uv run attackbed deploy videoserver -d lab-012
 uv run attackbed shelve -d lab-012
 uv run attackbed unshelve -d lab-012
-uv run attackbed unshelve -d lab-012 -L  # Only when no other operation targets this lab
+uv run attackbed unshelve -d 3:17 -p 5  # A range (3,17 also works)
 uv run attackbed destroy -d lab-012
+uv run attackbed deploy videoserver -d 13,21
+uv run attackbed ssh-config -d 13:21 -o ssh_config
 uv run --package attackbed-cli pytest scripts/attackbed/tests
 ```
 
 The repository root remains the location for scenario configuration, Packer recipes,
 Terragrunt units, and generated `runs/` output.
 
-Failures of external commands are written to the run logs and reported with a
-nonzero exit status. Use `--debug` for detailed subprocess output and tracebacks.
+Each deployment writes its own progress to `runs/RUN_ID/deployments/LAB_ID/state.json`
+and appends separate logs under `deployments/LAB_ID/logs/`. Different deployments
+can operate concurrently; conflicting operations on the same deployment are locked.
+`run.json` remains a batch manifest. SSH configs are derived on demand, not
+updated during deployment. External command failures exit nonzero; use `--debug`
+for detailed subprocess output and tracebacks.
 
 See [CLI usage](../../docs/tools/attackbed.md) for commands and configuration.
 
