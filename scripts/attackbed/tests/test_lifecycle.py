@@ -76,6 +76,27 @@ def test_unshelve_run_skips_active_and_destroyed_deployments(tmp_path: Path) -> 
     assert conn.compute.wait_for_server.call_args.kwargs["status"] == "ACTIVE"
 
 
+@pytest.mark.parametrize(("action", "state"), [("shelve", "ACTIVE"), ("unshelve", "SHELVED")])
+def test_power_action_defaults_to_latest_run_for_deployment(
+    action: str, state: str, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    older = saved_run(tmp_path)
+    matching = older.with_name("run-20261217-matching")
+    matching.mkdir()
+    api.save_json(matching / "run.json", json.loads((older / "run.json").read_text()))
+    newer = older.with_name("run-20261218-other")
+    newer.mkdir()
+    api.save_json(newer / "run.json", {"action": "deploy", "deployments": ["lab-013"]})
+    conn = cloud(("lab-012-attacker", state))
+
+    with patch.object(api, "connect", return_value=conn):
+        assert cli.main([action, "-d", "lab-012"], tmp_path) == 0
+        assert matching.name in capsys.readouterr().out
+        getattr(conn.compute, f"{action}_server").assert_called_once_with("0")
+        with pytest.raises(ValueError, match="Unknown deployment"):
+            cli.main([action, newer.name, "-d", "lab-012"], tmp_path)
+
+
 def test_invalid_server_state_aborts_before_any_action(tmp_path: Path) -> None:
     saved_run(tmp_path)
     conn = cloud(("lab-001-mgmt", "ACTIVE"), ("lab-012-attacker", "ERROR"))
@@ -162,3 +183,48 @@ def test_cli_deploy_short_flag_and_long_debug(tmp_path: Path) -> None:
     args = cli.make_parser().parse_args(["shelve", "-d", "lab-012", "--debug"])
     assert args.deployment == "lab-012"
     assert args.debug
+
+
+@pytest.mark.parametrize("action", ["deploy", "shelve", "unshelve"])
+def test_cli_outputs_kali_floating_ips(
+    action: str, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    run = saved_run(tmp_path)
+    job = json.loads((run / "run.json").read_text())
+    job["units"] = ["bootstrap", "kali_attacker"]
+    api.save_json(run / "run.json", job)
+    ips = [
+        SimpleNamespace(
+            description="lab-012-attacker", floating_ip_address="203.0.113.12", port_id="port-12",
+        ),
+        SimpleNamespace(description="lab-001-attacker", floating_ip_address="203.0.113.1", port_id="port-1"),
+        SimpleNamespace(description="lab-012-mgmt", floating_ip_address="203.0.113.2", port_id="port-2"),
+        SimpleNamespace(description="lab-012-attacker", floating_ip_address="203.0.113.3", port_id=None),
+    ]
+    conn = SimpleNamespace(network=SimpleNamespace(ips=lambda: ips))
+    args = [action, *(["videoserver"] if action == "deploy" else []), "-d", "lab-012"]
+    expected = "lab-012-attacker\t203.0.113.12\n"
+    output_file = tmp_path / "kali-ips.tsv"
+    output_file.write_text("stale output\n", encoding="utf-8")
+    with (
+        patch.object(api, action, return_value=run),
+        patch.object(api, "connect", return_value=conn) as connect,
+    ):
+        assert cli.main(args, tmp_path) == 0
+        connect.assert_not_called()
+        assert cli.main([*args, "--print-kali-ips"], tmp_path) == 0
+        assert capsys.readouterr().out == expected
+        assert cli.main([*args, "--kali-ips-file", str(output_file)], tmp_path) == 0
+    assert capsys.readouterr().out == ""
+    assert output_file.read_text(encoding="utf-8") == expected
+
+
+def test_kali_floating_ips_only_queries_live_kali_deployments(tmp_path: Path) -> None:
+    run = saved_run(tmp_path, destroyed=["lab-012"])
+    job = json.loads((run / "run.json").read_text())
+    job["units"] = ["bootstrap", "kali_attacker"]
+    job["scenario_deployments"] = {"lab-001": ["bootstrap"], "lab-012": ["bootstrap", "kali_attacker"]}
+    api.save_json(run / "run.json", job)
+    with patch.object(api, "connect") as connect:
+        assert api.kali_floating_ips(run.name, root=tmp_path) == {}
+    connect.assert_not_called()

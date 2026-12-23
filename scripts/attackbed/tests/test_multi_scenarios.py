@@ -360,12 +360,23 @@ def test_runner_uses_each_scenarios_own_unit_list(tmp_path: Path) -> None:
     assert sorted(completed) == sorted(mapping)
 
 
+def test_single_scenario_start_index(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    with patch.object(deploy, "run_deployments", return_value=0), \
+         patch.object(api, "connect", return_value=connection()), \
+         patch.object(api, "write_ssh_config"):
+        assert cli.main(["deploy", "videoserver", "-I", "5", "-c", "3"], tmp_path) == 0
+    manifest = next((tmp_path / "runs").glob("*/run.json"))
+    assert json.loads(manifest.read_text())["deployments"] == ["lab-005", "lab-006", "lab-007"]
+    with pytest.raises(ValueError, match="between 1 and 500"):
+        api.deploy("videoserver", copies=3, start_index=499, root=tmp_path, connection=connection())
+
+
 def test_invalid_all_scenario_arguments(tmp_path: Path) -> None:
     workspace(tmp_path)
     for argv in (
         ["deploy"],
         ["deploy", "core", "--all-scenarios"],
-        ["deploy", "core", "--start-index", "2"],
     ):
         with pytest.raises(SystemExit):
             cli.main(argv, tmp_path)
