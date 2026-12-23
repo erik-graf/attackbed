@@ -49,6 +49,23 @@ def test_shelve_targets_only_one_deployment(tmp_path: Path) -> None:
     assert json.loads((run / "run.json").read_text())["destroyed_deployments"] == []
 
 
+def test_shelve_and_unshelve_find_older_run_by_lab_id(tmp_path: Path) -> None:
+    older = saved_run(tmp_path)
+    newer = tmp_path / "runs" / "run-20261217-new"
+    newer.mkdir()
+    api.save_json(newer / "run.json", {
+        "action": "deploy", "deployments": ["lab-013"],
+        "deployed": True, "complete": True,
+    })
+    shelve_conn = cloud(("lab-012-mgmt", "ACTIVE"), ("lab-013-mgmt", "ACTIVE"))
+    assert api.shelve(deployment="lab-012", root=tmp_path, connection=shelve_conn) == older
+    shelve_conn.compute.shelve_server.assert_called_once_with("0")
+
+    unshelve_conn = cloud(("lab-012-mgmt", "SHELVED"), ("lab-013-mgmt", "SHELVED"))
+    assert api.unshelve(deployment="lab-012", root=tmp_path, connection=unshelve_conn) == older
+    unshelve_conn.compute.unshelve_server.assert_called_once_with("0")
+
+
 def test_unshelve_run_skips_active_and_destroyed_deployments(tmp_path: Path) -> None:
     saved_run(tmp_path, destroyed=["lab-001"])
     conn = cloud(("lab-001-mgmt", "SHELVED"), ("lab-012-mgmt", "SHELVED_OFFLOADED"),
@@ -86,18 +103,53 @@ def test_run_lock_blocks_concurrent_operations(tmp_path: Path) -> None:
             api.shelve(deployment="lab-012", root=tmp_path, connection=cloud())
 
 
-def test_exact_deployment_id_and_duplicate_guard(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("action", "status"),
+    [("shelve", "ACTIVE"), ("unshelve", "SHELVED")],
+)
+def test_no_lock_allows_individual_operations_during_run_lock(
+    tmp_path: Path, action: str, status: str,
+) -> None:
+    directory = saved_run(tmp_path)
+    conn = cloud(("lab-012-mgmt", status))
+    with api._run_lock(directory):
+        assert getattr(api, action)(
+            deployment="lab-012", root=tmp_path, connection=conn, no_lock=True,
+        ) == directory
+    getattr(conn.compute, f"{action}_server").assert_called_once_with("0")
+
+
+def test_no_lock_requires_deployment(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="requires --deployment"):
+        api.shelve(no_lock=True, root=tmp_path)
+    with pytest.raises(SystemExit):
+        cli.main(["unshelve", "-L"], tmp_path)
+
+
+def test_cli_no_lock_short_and_long_flags(tmp_path: Path) -> None:
+    for action, flag in (("shelve", "-L"), ("unshelve", "--no-lock")):
+        with patch.object(api, action) as operator:
+            assert cli.main([action, "-d", "lab-012", flag], tmp_path) == 0
+            assert operator.call_args.kwargs["deployment"] == "lab-012"
+            assert operator.call_args.kwargs["no_lock"] is True
+
+
+def test_exact_deployment_id_can_be_reused_without_scanning_runs(tmp_path: Path) -> None:
     (tmp_path / "config").mkdir()
     (tmp_path / "config/config.yaml").write_text("scenarios:\n  core: [bootstrap]\nimage_recipes: {}\n")
     (tmp_path / "terragrunt/bootstrap/module").mkdir(parents=True)
     (tmp_path / "terragrunt/bootstrap/terragrunt.hcl").touch()
     conn = SimpleNamespace(image=SimpleNamespace(images=lambda: []))
     with patch.object(api.terragrunt, "run_deployments", return_value=0), \
-         patch.object(api, "write_ssh_config"):
-        run = api.deploy("core", deployment="lab-012", root=tmp_path, connection=conn)
-        assert json.loads((run / "run.json").read_text())["deployments"] == ["lab-012"]
-        with pytest.raises(ValueError, match="already belongs"):
-            api.deploy("core", deployment="lab-012", root=tmp_path, connection=conn)
+         patch.object(api, "write_ssh_config"), \
+         patch.object(api, "uuid4", side_effect=[
+             SimpleNamespace(hex="000001"), SimpleNamespace(hex="000002"),
+         ]):
+        first = api.deploy("core", deployment="lab-012", root=tmp_path, connection=conn)
+        second = api.deploy("core", deployment="lab-012", root=tmp_path, connection=conn)
+        assert first != second
+        assert api.select_deployments(deployment="lab-012", root=tmp_path)[0] == second
+        assert not json.loads((first / "run.json").read_text()).get("destroyed")
         with pytest.raises(ValueError, match="one scenario and one copy"):
             api.deploy("core", deployment="lab-013", copies=2, root=tmp_path, connection=conn)
 

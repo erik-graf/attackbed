@@ -89,7 +89,7 @@ def make_parser() -> argparse.ArgumentParser:
     )
     destroy_cmd.add_argument("--debug", action="store_true", help="Stream full Terragrunt output")
     destroy_cmd.add_argument(
-        "-y", "--yes", action="store_true", help="Skip interactive destroy confirmation",
+        "-y", "--yes", action="store_true", help="Compatibility flag; destroy never prompts",
     )
     destroy_cmd.add_argument(
         "-s", "--delete-states", action="store_true",
@@ -101,6 +101,10 @@ def make_parser() -> argparse.ArgumentParser:
         command.add_argument("run_id", nargs="?", default="latest", help="RUN_ID (default: latest)")
         command.add_argument("-d", "--deployment", type=deployment_name, metavar="ID",
                              help="Only act on this deployment")
+        command.add_argument(
+            "-L", "--no-lock", action="store_true",
+            help="Bypass run lock for one deployment (-d required)",
+        )
         command.add_argument("--debug", action="store_true", help="Show detailed diagnostics")
 
     # Show every command's flags in top-level --help, without duplicating descriptions.
@@ -155,7 +159,11 @@ def main(argv: Sequence[str] | None = None, root: Path = api.ROOT) -> int:
     elif args.action == "resume":
         api.resume(args.run_id, root=root, debug=args.debug)
     elif args.action in ("shelve", "unshelve"):
-        getattr(api, args.action)(args.run_id, deployment=args.deployment, root=root)
+        if args.no_lock and args.deployment is None:
+            parser.error("--no-lock requires --deployment")
+        getattr(api, args.action)(
+            args.run_id, deployment=args.deployment, root=root, no_lock=args.no_lock,
+        )
     elif args.action == "destroy":
         saved_run = args.target == "latest" or args.target.startswith("run-")
         if saved_run and (args.copies is not None or args.prefix != "lab"):
@@ -167,7 +175,7 @@ def main(argv: Sequence[str] | None = None, root: Path = api.ROOT) -> int:
         target = args.target
         if saved_run:
             directory, job, selected = api.select_deployments(target, args.deployment, root=root)
-            target = directory.name  # Pin latest before confirmation.
+            target = directory.name  # Pin latest before execution.
             names = [name for name in selected if name not in job.get("destroyed_deployments", [])
                      and not job.get("destroyed")]
         else:
@@ -175,14 +183,6 @@ def main(argv: Sequence[str] | None = None, root: Path = api.ROOT) -> int:
         print(f"Destroy {len(names)} deployment(s) from {target}:")
         for name in names:
             print(f"  {name}")
-        if names and not args.yes:
-            confirmation = args.deployment or f"destroy {target}"
-            try:
-                reply = input(f"Type '{confirmation}' to confirm: ")
-            except EOFError as exc:
-                raise ValueError("Confirmation required; pass --yes for automation") from exc
-            if reply != confirmation:
-                raise ValueError("Destroy cancelled")
         api.destroy(
             target, deployment=args.deployment, copies=args.copies, prefix=args.prefix,
             parallel_copies=args.parallel_copies, tofu_parallelism=args.tofu_parallelism,

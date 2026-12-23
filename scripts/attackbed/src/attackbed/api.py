@@ -4,7 +4,7 @@ Import and call build(), deploy(), resume(), destroy(), or plan() without argpar
 Each completed call returns its run directory; operational failures raise exceptions.
 """
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal, Mapping, Sequence
@@ -73,8 +73,23 @@ def resume_directory(runs: Path, requested: str) -> Path:
 def select_deployments(
     target: str = "latest", deployment: str | None = None, *, root: Path = ROOT,
 ) -> tuple[Path, dict[str, Any], list[str]]:
-    """Select exact saved deployments without searching or changing other runs."""
-    directory = resume_directory(root / "runs", target)
+    """Use the newest matching run record; run metadata is not infrastructure ownership."""
+    if target == "latest":
+        matches = []
+        paths = (root / "runs").glob("run-*/run.json")
+        # Prefer the run timestamp, then file mtime for runs created in the same second.
+        for path in sorted(paths, key=lambda p: (p.parent.name[:19], p.stat().st_mtime_ns, p.parent.name)):
+            saved = json.loads(path.read_text())
+            if saved.get("action") == "deploy" and (
+                deployment is None or deployment in saved.get("deployments", [])
+            ):
+                matches.append(path.parent)
+        if not matches:
+            raise ValueError(f"Unknown deployment: {deployment}" if deployment else "No saved deployment runs")
+        # Include destroyed records, so retrying destroy never targets an older run.
+        directory = matches[-1]
+    else:
+        directory = resume_directory(root / "runs", target)
     job = json.loads((directory / "run.json").read_text())
     if job.get("action") != "deploy":
         raise ValueError("Build-only runs have no infrastructure")
@@ -308,21 +323,8 @@ def _start_run(
     if scenario_deployments:
         job["scenario_deployments"] = scenario_deployments
         job["completed_deployments"] = []
-    runs = root / "runs"
-    runs.mkdir(parents=True, mode=0o700, exist_ok=True)
-    with _run_lock(root, ".create.lock"):
-        for path in runs.glob("run-*/run.json"):
-            prior = json.loads(path.read_text())
-            if prior.get("destroyed"):
-                continue
-            active = set(prior.get("deployments", [])) - set(prior.get("destroyed_deployments", []))
-            duplicates = active.intersection(deployment_names)
-            if duplicates:
-                raise ValueError(
-                    f"Deployment already belongs to {path.parent.name}: {', '.join(sorted(duplicates))}"
-                )
-        directory.mkdir(mode=0o700)
-        save_json(directory / "run.json", job)
+    directory.mkdir(parents=True, mode=0o700)
+    save_json(directory / "run.json", job)
     return _continue_run(directory, job, root=root, connection=connection, debug=debug)
 
 
@@ -458,7 +460,7 @@ def destroy(
 ) -> Path:
     """Destroy only the requested saved run or one of its deployments."""
     if target == "latest" or target.startswith("run-"):
-        directory = resume_directory(root / "runs", target)
+        directory, _, _ = select_deployments(target, deployment, root=root)
         with _run_lock(directory):
             target = directory.name
             return _destroy_unlocked(
@@ -475,9 +477,12 @@ def destroy(
 
 def _change_power(
     target: str, action: str, *, deployment: str | None, root: Path, connection: Any,
+    no_lock: bool = False,
 ) -> Path:
-    directory = resume_directory(root / "runs", target)
-    with _run_lock(directory):
+    if no_lock and deployment is None:
+        raise ValueError("--no-lock requires --deployment")
+    directory, _, _ = select_deployments(target, deployment, root=root)
+    with (nullcontext() if no_lock else _run_lock(directory)):
         _, job, names = select_deployments(directory.name, deployment, root=root)
         if not job.get("complete") or not job.get("deployed"):
             raise ValueError("Run must be fully deployed before shelving or unshelving")
@@ -531,16 +536,20 @@ def _change_power(
 
 def shelve(
     target: str = "latest", *, deployment: str | None = None,
-    root: Path = ROOT, connection: Any = None,
+    root: Path = ROOT, connection: Any = None, no_lock: bool = False,
 ) -> Path:
-    return _change_power(target, "shelve", deployment=deployment, root=root, connection=connection)
+    return _change_power(
+        target, "shelve", deployment=deployment, root=root, connection=connection, no_lock=no_lock,
+    )
 
 
 def unshelve(
     target: str = "latest", *, deployment: str | None = None,
-    root: Path = ROOT, connection: Any = None,
+    root: Path = ROOT, connection: Any = None, no_lock: bool = False,
 ) -> Path:
-    return _change_power(target, "unshelve", deployment=deployment, root=root, connection=connection)
+    return _change_power(
+        target, "unshelve", deployment=deployment, root=root, connection=connection, no_lock=no_lock,
+    )
 
 
 def plan(
