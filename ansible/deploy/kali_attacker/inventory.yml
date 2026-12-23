@@ -1,7 +1,25 @@
 all:
-  hosts:
-    kali:
-      ansible_host: 192.168.122.235
-      ansible_user: ansible
-      ansible_port: 22
-      ansible_ssh_private_key_file: ../id_ansible
+ hosts:
+  kali:
+     ansible_host: 57.130.47.85
+     ansible_user: ansible
+     ansible_port: 22
+     ansible_ssh_private_key_file: ~/.ssh/tu_honeypot
+
+# all:
+#   vars:
+#     ansible_user: ansible
+#     ansible_port: 22
+#     ansible_ssh_private_key_file: ~/.ssh/tu_honeypot
+
+#   hosts:
+#     lab-011:
+#       ansible_host: 57.130.75.100
+#     lab-012:
+#       ansible_host: 57.130.75.93
+#     lab-013:
+#       ansible_host: 57.130.75.30
+#     lab-014:
+#       ansible_host: 57.130.70.177
+#     lab-015:
+#       ansible_host: 57.130.25.207

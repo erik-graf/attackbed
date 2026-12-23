@@ -21,6 +21,8 @@ uv run attackbed shelve -d lab-012             # Find and shelve lab-012 in its 
 uv run attackbed unshelve -d lab-012           # Find and unshelve lab-012 in its saved run
 uv run attackbed unshelve -d 3,17 -p 5        # Unshelve lab-003 through lab-017, five at a time
 uv run attackbed destroy -d 13:21             # Destroy an inclusive range
+uv run attackbed unshelve -d lab-013 -L        # Bypass run lock for this lab only
+uv run attackbed unshelve -d lab-012 --kali-ips-file kali-ips.tsv
 uv run attackbed shelve RUN_ID                # Shelve all VMs in a saved run
 uv run attackbed unshelve RUN_ID              # Unshelve all VMs in a saved run
 uv run attackbed destroy -d lab-002           # Find and destroy only lab-002
@@ -42,6 +44,9 @@ Top-level `attackbed --help` lists options for all commands; `attackbed ACTION -
 - `-I N, --start-index N`: starting numeric suffix for `-a`; use unused numbers (default: 1, max: 500).
 - `-b, --build` / `-i FILE, --images FILE`: build images first or use a saved image selection (mutually exclusive).
 - `-d, --deployment SELECTION` (deploy, destroy, shelve, unshelve, ssh-config): one lab (`lab-013` or `13`) or an inclusive range (`3:17`, `3,17`, `lab-003:lab-017`, `lab-003,lab-017`). Numeric shorthand uses the `lab-` prefix. Ranges cannot be combined with `-c`, `-a`, `-n`, or `-I` on deploy.
+- `-d, --deployment ID` (deploy, destroy, shelve, unshelve): target exactly one lab, e.g. `lab-012`. For deploy it creates one new run with that ID; it cannot be combined with multiple copies or all scenarios.
+- `--print-kali-ips` (deploy, shelve, unshelve) prints each selected Kali VM name and its public floating IP, separated by a tab, after the action completes. It also prints the IP for a VM that was already in the requested power state.
+- `--kali-ips-file FILE` (deploy, shelve, unshelve) writes those tab-separated rows to a file after the action completes. It replaces the contents of an existing file and cannot be combined with `--print-kali-ips`.
 - `--debug` (long form only): stream diagnostic output and tracebacks.
 - `-y, --yes` (destroy only): accepted for backward compatibility; no longer needed.
 - Deploy and destroy run without confirmation. Destroy prints all affected deployment IDs before acting. With `-d`, the CLI uses the **newest saved run containing that deployment**, even if older runs also mention it. Without `-d`, `latest` selects the newest saved deployment run. Destroyed runs remain selectable for idempotent retries, preventing accidental fallback to an older run. `destroy SCENARIO -c N` is the legacy scenario/copies mode and does **not** update saved run metadata. A bare prefix such as `destroy lab` is not a run ID.
