@@ -139,7 +139,7 @@ def select_deployments(
 
 
 def _ensure_records(directory: Path, job: dict[str, Any], root: Path) -> None:
-    if not job.get("units"):
+    if not job.get("units") and job.get("scenario"):
         job = {**job, "units": scenario_units(root, job["scenario"])}
     ensure_records(directory, job)
 
@@ -371,13 +371,13 @@ def _start_run(
         "source_images": str(images.expanduser().resolve()) if images is not None else None,
         "parallel_copies": parallel_copies if action == "deploy" else None,
         "tofu_parallelism": tofu_parallelism if action == "deploy" else None,
-        "deployed": False,
-        "complete": False,
         "use_provider_vlans": use_provider_vlans,
+        "schema_version": 2,
     }
     if scenario_deployments:
         job["scenario_deployments"] = scenario_deployments
-        job["completed_deployments"] = []
+    if action == "build":
+        job["complete"] = False
     directory.mkdir(parents=True, mode=0o700)
     save_json(directory / "run.json", job)
     return _continue_run(directory, job, root=root, connection=connection, debug=debug)

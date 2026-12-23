@@ -89,7 +89,7 @@ def test_missing_or_destroyed_lab_cannot_be_operated(tmp_path: Path) -> None:
     saved_run(tmp_path, destroyed=["lab-001"])
     conn = cloud(("lab-012-mgmt", "ACTIVE"))
     with pytest.raises(ValueError, match="Unknown deployment"):
-        api.shelve(deployment="lab-999", root=tmp_path, connection=conn)
+        api.shelve(deployment="lab-499", root=tmp_path, connection=conn)
     with pytest.raises(ValueError, match="destroyed deployment"):
         api.unshelve(deployment="lab-001", root=tmp_path, connection=conn)
     with pytest.raises(ValueError, match="No OpenStack servers"):
@@ -120,7 +120,7 @@ def test_exact_deployment_id_can_be_reused_without_scanning_runs(tmp_path: Path)
         assert first != second
         assert api.select_deployments(deployment="lab-012", root=tmp_path)[0] == second
         assert not json.loads((first / "run.json").read_text()).get("destroyed")
-        with pytest.raises(ValueError, match="one scenario and one copy"):
+        with pytest.raises(ValueError, match="one scenario and default copies/prefix"):
             api.deploy("core", deployment="lab-013", copies=2, root=tmp_path, connection=conn)
 
 

@@ -258,7 +258,7 @@ def test_destroy_latest_never_falls_back_to_another_run(tmp_path: Path) -> None:
         api.deploy("core", root=tmp_path, connection=connection())
         runner.reset_mock()
         with pytest.raises(ValueError, match="Unknown deployment"):
-            cli.main(["destroy", "-d", "lab-999", "--yes"], tmp_path)
+            cli.main(["destroy", "-d", "lab-499", "--yes"], tmp_path)
         runner.assert_not_called()
 
 
@@ -269,7 +269,7 @@ def test_unknown_deployment_cannot_destroy_anything(tmp_path: Path) -> None:
         run = api.deploy("core", copies=2, root=tmp_path, connection=connection())
         runner.reset_mock()
         with pytest.raises(ValueError, match="Unknown deployment"):
-            api.destroy(run.name, deployment="lab-999", root=tmp_path)
+            api.destroy(run.name, deployment="lab-499", root=tmp_path)
         runner.assert_not_called()
     with pytest.raises(SystemExit):
         cli.main(["destroy", "videoserver", "-c", "2", "--deployment", "lab-002"], tmp_path)
