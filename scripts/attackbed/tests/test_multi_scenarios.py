@@ -9,6 +9,7 @@ import pytest
 
 from attackbed import api, cli, deploy
 from attackbed.errors import AttackBedError
+from attackbed.records import read_record
 
 
 def workspace(root: Path) -> None:
@@ -43,7 +44,7 @@ def test_deploy_every_scenario_as_separate_lab(tmp_path: Path) -> None:
             "--parallel-copies", "3", "--no-provider-vlans",
         ], tmp_path) == 0
 
-    run = next((tmp_path / "runs").iterdir())
+    run = next((tmp_path / "runs").glob("run-*"))
     saved = json.loads((run / "run.json").read_text())
     expected = {
         "lab-videoserver-101": ["bootstrap", "attacker", "videoserver"],
@@ -55,7 +56,8 @@ def test_deploy_every_scenario_as_separate_lab(tmp_path: Path) -> None:
     }
     assert saved["scenario_deployments"] == expected
     assert saved["units"] == ["bootstrap", "attacker", "videoserver", "repository"]
-    assert saved["complete"] and saved["deployed"]
+    assert saved["schema_version"] == 2
+    assert all(read_record(run, name)["status"] == "deployed" for name in expected)
     assert runner.call_args.args[1] == expected
     assert runner.call_args.args[2] == list(expected)
     assert runner.call_args.kwargs["parallel_copies"] == 3
@@ -79,10 +81,9 @@ def test_resume_retries_only_failed_scenarios(tmp_path: Path) -> None:
          patch.object(api, "write_ssh_config"):
         with pytest.raises(AttackBedError, match="Terragrunt apply failed"):
             api.deploy(all_scenarios=True, root=tmp_path, connection=connection())
-        run = next((tmp_path / "runs").iterdir())
-        saved = json.loads((run / "run.json").read_text())
-        assert saved["completed_deployments"] == ["lab-videoserver-001"]
-        assert not saved["deployed"]
+        run = next((tmp_path / "runs").glob("run-*"))
+        assert read_record(run, "lab-videoserver-001")["status"] == "deployed"
+        assert read_record(run, "lab-linuxmalware-002")["status"] == "pending"
         api.resume(run.name, root=tmp_path, connection=connection())
 
     assert attempts == [
@@ -90,8 +91,7 @@ def test_resume_retries_only_failed_scenarios(tmp_path: Path) -> None:
         ["lab-linuxmalware-002", "lab-lateralmovement-003"],
     ]
     saved = json.loads((run / "run.json").read_text())
-    assert saved["deployed"] and saved["complete"]
-    assert set(saved["completed_deployments"]) == set(saved["deployments"])
+    assert all(read_record(run, name)["status"] == "deployed" for name in saved["deployments"])
 
 
 def test_destroy_run_uses_each_scenarios_units_and_vlan_switch(tmp_path: Path) -> None:
@@ -106,7 +106,7 @@ def test_destroy_run_uses_each_scenarios_units_and_vlan_switch(tmp_path: Path) -
         api.destroy(run.name, root=tmp_path)
 
     saved = json.loads((run / "run.json").read_text())
-    assert saved["destroyed"] and not saved["deployed"]
+    assert all(read_record(run, name)["status"] == "destroyed" for name in saved["deployments"])
     assert runner.call_args.args[1] == saved["scenario_deployments"]
     assert runner.call_args.args[2] == saved["deployments"]
     assert runner.call_args.args[3] == "destroy"
@@ -146,9 +146,9 @@ def test_deployment_id_uses_newest_matching_run_after_reuse(tmp_path: Path) -> N
         assert cli.main(["destroy", "-d", "lab-012"], tmp_path) == 0
         assert runner.call_args.kwargs["run_dir"] == repeated
         assert runner.call_args.args[2] == ["lab-012"]
-        assert json.loads((repeated / "run.json").read_text())["destroyed_deployments"] == ["lab-012"]
-        assert not json.loads((original / "run.json").read_text()).get("destroyed")
-        assert not json.loads((unrelated / "run.json").read_text()).get("destroyed")
+        assert read_record(repeated, "lab-012")["status"] == "destroyed"
+        assert read_record(original, "lab-012")["status"] == "deployed"
+        assert read_record(unrelated, "lab-013")["status"] == "deployed"
         runner.reset_mock()
         assert cli.main(["destroy", "-d", "lab-012"], tmp_path) == 0
         runner.assert_not_called()  # Never fall back to the older stale record.
@@ -170,7 +170,7 @@ def test_multiple_matching_records_select_latest_units(tmp_path: Path) -> None:
     with patch.object(deploy, "run_deployments", return_value=0) as runner:
         assert cli.main(["destroy", "-d", "lab-012"], tmp_path) == 0
         assert runner.call_args.kwargs["run_dir"] == newer
-        assert runner.call_args.args[1] == ["bootstrap", "videoserver"]
+        assert runner.call_args.args[1] == {"lab-012": ["bootstrap", "videoserver"]}
         runner.reset_mock()
         assert cli.main(["destroy", "-d", "lab-012"], tmp_path) == 0
         runner.assert_not_called()
@@ -216,9 +216,8 @@ def test_destroy_one_deployment_defaults_to_latest_run(tmp_path: Path) -> None:
         runner.reset_mock()
         assert cli.main(["destroy", "-d", "lab-002", "--yes"], tmp_path) == 0
         assert runner.call_args.args[2] == ["lab-002"]
-        job = json.loads((run / "run.json").read_text())
-        assert job["destroyed_deployments"] == ["lab-002"]
-        assert not job.get("destroyed")
+        assert read_record(run, "lab-002")["status"] == "destroyed"
+        assert read_record(run, "lab-001")["status"] == "deployed"
 
         assert cli.main(["destroy", run.name, "-d", "lab-001", "--yes"], tmp_path) == 0
         assert runner.call_args.args[2] == ["lab-001"]
@@ -226,8 +225,7 @@ def test_destroy_one_deployment_defaults_to_latest_run(tmp_path: Path) -> None:
         assert runner.call_args.args[2] == ["lab-003"]
 
     job = json.loads((run / "run.json").read_text())
-    assert job["destroyed"] and not job["deployed"]
-    assert set(job["destroyed_deployments"]) == set(job["deployments"])
+    assert all(read_record(run, name)["status"] == "destroyed" for name in job["deployments"])
 
 
 
@@ -260,7 +258,7 @@ def test_destroy_latest_never_falls_back_to_another_run(tmp_path: Path) -> None:
         api.deploy("core", root=tmp_path, connection=connection())
         runner.reset_mock()
         with pytest.raises(ValueError, match="Unknown deployment"):
-            cli.main(["destroy", "-d", "lab-999", "--yes"], tmp_path)
+            cli.main(["destroy", "-d", "lab-499", "--yes"], tmp_path)
         runner.assert_not_called()
 
 
@@ -271,7 +269,7 @@ def test_unknown_deployment_cannot_destroy_anything(tmp_path: Path) -> None:
         run = api.deploy("core", copies=2, root=tmp_path, connection=connection())
         runner.reset_mock()
         with pytest.raises(ValueError, match="Unknown deployment"):
-            api.destroy(run.name, deployment="lab-999", root=tmp_path)
+            api.destroy(run.name, deployment="lab-499", root=tmp_path)
         runner.assert_not_called()
     with pytest.raises(SystemExit):
         cli.main(["destroy", "videoserver", "-c", "2", "--deployment", "lab-002"], tmp_path)
@@ -290,7 +288,7 @@ def test_partial_destroy_failure_preserves_progress(tmp_path: Path) -> None:
         runner.side_effect = fail_after_one
         with pytest.raises(AttackBedError, match="Terragrunt destroy failed"):
             api.destroy(run.name, root=tmp_path)
-        assert json.loads((run / "run.json").read_text())["destroyed_deployments"] == ["lab-001"]
+        assert read_record(run, "lab-001")["status"] == "destroyed"
         runner.side_effect = None
         runner.reset_mock()
         api.destroy(run.name, root=tmp_path)
@@ -309,7 +307,7 @@ def test_resume_does_not_reapply_destroyed_deployment(tmp_path: Path) -> None:
          patch.object(api, "write_ssh_config") as ssh:
         with pytest.raises(AttackBedError, match="Terragrunt apply failed"):
             api.deploy("core", copies=2, root=tmp_path, connection=connection())
-        run = next((tmp_path / "runs").iterdir())
+        run = next((tmp_path / "runs").glob("run-*"))
         api.destroy(run.name, deployment="lab-002", root=tmp_path)
         api.resume(run.name, root=tmp_path, connection=connection())
 
@@ -318,7 +316,7 @@ def test_resume_does_not_reapply_destroyed_deployment(tmp_path: Path) -> None:
         ("destroy", ["lab-002"]),
         ("apply", ["lab-001"]),
     ]
-    assert ssh.call_args.args[1] == ["lab-001"]
+    ssh.assert_not_called()  # SSH config is now generated on demand.
 
 
 def test_whole_run_state_cleanup_includes_previously_destroyed_deployment(tmp_path: Path) -> None:
@@ -332,7 +330,7 @@ def test_whole_run_state_cleanup_includes_previously_destroyed_deployment(tmp_pa
             api.destroy(run.name, root=tmp_path, delete_states=True)
 
     cleanup.assert_called_once_with("lab-002", ["bootstrap"])
-    assert json.loads((run / "run.json").read_text())["states_deleted"]
+    assert all(read_record(run, name)["states_deleted"] for name in ("lab-001", "lab-002"))
 
 
 def test_runner_uses_each_scenarios_own_unit_list(tmp_path: Path) -> None:

@@ -9,6 +9,7 @@ import pytest
 
 from attackbed import api, cli
 from attackbed.errors import AttackBedError
+from attackbed.records import deployment_lock, read_record
 
 
 def saved_run(root: Path, *, destroyed: list[str] | None = None) -> Path:
@@ -80,7 +81,7 @@ def test_invalid_server_state_aborts_before_any_action(tmp_path: Path) -> None:
     saved_run(tmp_path)
     conn = cloud(("lab-001-mgmt", "ACTIVE"), ("lab-012-attacker", "ERROR"))
     with pytest.raises(ValueError, match="ERROR"):
-        api.shelve(root=tmp_path, connection=conn)
+        api.shelve(deployment="lab-012", root=tmp_path, connection=conn)
     conn.compute.shelve_server.assert_not_called()
 
 
@@ -88,7 +89,7 @@ def test_missing_or_destroyed_lab_cannot_be_operated(tmp_path: Path) -> None:
     saved_run(tmp_path, destroyed=["lab-001"])
     conn = cloud(("lab-012-mgmt", "ACTIVE"))
     with pytest.raises(ValueError, match="Unknown deployment"):
-        api.shelve(deployment="lab-999", root=tmp_path, connection=conn)
+        api.shelve(deployment="lab-499", root=tmp_path, connection=conn)
     with pytest.raises(ValueError, match="destroyed deployment"):
         api.unshelve(deployment="lab-001", root=tmp_path, connection=conn)
     with pytest.raises(ValueError, match="No OpenStack servers"):
@@ -96,42 +97,11 @@ def test_missing_or_destroyed_lab_cannot_be_operated(tmp_path: Path) -> None:
     conn.compute.shelve_server.assert_not_called()
 
 
-def test_run_lock_blocks_concurrent_operations(tmp_path: Path) -> None:
-    directory = saved_run(tmp_path)
-    with api._run_lock(directory):
-        with pytest.raises(AttackBedError, match="already"):
-            api.shelve(deployment="lab-012", root=tmp_path, connection=cloud())
-
-
-@pytest.mark.parametrize(
-    ("action", "status"),
-    [("shelve", "ACTIVE"), ("unshelve", "SHELVED")],
-)
-def test_no_lock_allows_individual_operations_during_run_lock(
-    tmp_path: Path, action: str, status: str,
-) -> None:
-    directory = saved_run(tmp_path)
-    conn = cloud(("lab-012-mgmt", status))
-    with api._run_lock(directory):
-        assert getattr(api, action)(
-            deployment="lab-012", root=tmp_path, connection=conn, no_lock=True,
-        ) == directory
-    getattr(conn.compute, f"{action}_server").assert_called_once_with("0")
-
-
-def test_no_lock_requires_deployment(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="requires --deployment"):
-        api.shelve(no_lock=True, root=tmp_path)
-    with pytest.raises(SystemExit):
-        cli.main(["unshelve", "-L"], tmp_path)
-
-
-def test_cli_no_lock_short_and_long_flags(tmp_path: Path) -> None:
-    for action, flag in (("shelve", "-L"), ("unshelve", "--no-lock")):
-        with patch.object(api, action) as operator:
-            assert cli.main([action, "-d", "lab-012", flag], tmp_path) == 0
-            assert operator.call_args.kwargs["deployment"] == "lab-012"
-            assert operator.call_args.kwargs["no_lock"] is True
+def test_deployment_lock_blocks_conflicting_operations(tmp_path: Path) -> None:
+    saved_run(tmp_path)
+    with deployment_lock(tmp_path / "runs", "lab-012"):
+        with pytest.raises(AttackBedError, match="another operation"):
+            api.shelve(deployment="lab-012", root=tmp_path, connection=cloud(("lab-012-mgmt", "ACTIVE")))
 
 
 def test_exact_deployment_id_can_be_reused_without_scanning_runs(tmp_path: Path) -> None:
@@ -150,15 +120,15 @@ def test_exact_deployment_id_can_be_reused_without_scanning_runs(tmp_path: Path)
         assert first != second
         assert api.select_deployments(deployment="lab-012", root=tmp_path)[0] == second
         assert not json.loads((first / "run.json").read_text()).get("destroyed")
-        with pytest.raises(ValueError, match="one scenario and one copy"):
+        with pytest.raises(ValueError, match="one scenario and default copies/prefix"):
             api.deploy("core", deployment="lab-013", copies=2, root=tmp_path, connection=conn)
 
 
 def test_cli_deploy_short_flag_and_long_debug(tmp_path: Path) -> None:
     with patch.object(api, "deploy") as deploy:
         assert cli.main(["deploy", "core", "-d", "lab-012", "--debug"], tmp_path) == 0
-    assert deploy.call_args.kwargs["deployment"] == "lab-012"
+    assert deploy.call_args.kwargs["deployment"] == ["lab-012"]
     assert deploy.call_args.kwargs["debug"] is True
     args = cli.make_parser().parse_args(["shelve", "-d", "lab-012", "--debug"])
-    assert args.deployment == "lab-012"
+    assert args.deployment == ["lab-012"]
     assert args.debug

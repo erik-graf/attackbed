@@ -1,0 +1,25 @@
+name: AttackBed CLI tests
+
+on:
+  push:
+    branches:
+      - feature/unified-cli
+      - project/honeypot
+  pull_request:
+    paths:
+      - scripts/attackbed/**
+      - tests/test_router_gateway.py
+      - .github/workflows/test-attackbed-cli.yml
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install CLI and tests
+        run: python -m pip install -e scripts/attackbed "pytest>=9.1"
+      - name: Run unit tests
+        run: python -m pytest -q scripts/attackbed/tests tests/test_router_gateway.py

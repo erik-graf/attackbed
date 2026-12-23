@@ -10,7 +10,7 @@ from typing import Sequence
 import yaml
 
 from . import api
-from .arguments import deployment_name, positive_int
+from .arguments import deployment_name, deployment_selection, positive_int
 from .errors import AttackBedError, redact
 
 
@@ -47,7 +47,7 @@ def make_parser() -> argparse.ArgumentParser:
         help="Number of copies per scenario (default: 1)",
     )
     deploy_cmd.add_argument(
-        "-d", "--deployment", type=deployment_name, metavar="ID",
+        "-d", "--deployment", type=deployment_selection, metavar="ID|START,END",
         help="Deploy one lab with this exact ID (e.g. lab-012)",
     )
     deploy_cmd.add_argument(
@@ -72,7 +72,7 @@ def make_parser() -> argparse.ArgumentParser:
     destroy_cmd = commands.add_parser("destroy", help="Destroy a saved run or scenario copies")
     destroy_cmd.add_argument("target", nargs="?", default="latest", help="RUN_ID or scenario (default: latest run)")
     destroy_cmd.add_argument(
-        "-d", "--deployment", type=deployment_name, metavar="ID",
+        "-d", "--deployment", type=deployment_selection, metavar="ID|START,END",
         help="Destroy one deployment in a saved run",
     )
     destroy_cmd.add_argument(
@@ -99,13 +99,17 @@ def make_parser() -> argparse.ArgumentParser:
     for action in ("shelve", "unshelve"):
         command = commands.add_parser(action, help=f"{action.capitalize()} VMs in a saved run")
         command.add_argument("run_id", nargs="?", default="latest", help="RUN_ID (default: latest)")
-        command.add_argument("-d", "--deployment", type=deployment_name, metavar="ID",
-                             help="Only act on this deployment")
-        command.add_argument(
-            "-L", "--no-lock", action="store_true",
-            help="Bypass run lock for one deployment (-d required)",
-        )
+        command.add_argument("-d", "--deployment", type=deployment_selection, metavar="ID|START,END",
+                             help="One deployment or inclusive range (comma or colon)")
+        command.add_argument("-p", "--parallel-copies", type=positive_int, default=4,
+                             help="Maximum concurrent deployments (default: 4)")
         command.add_argument("--debug", action="store_true", help="Show detailed diagnostics")
+
+    ssh = commands.add_parser("ssh-config", help="Generate SSH config from deployed labs on demand")
+    ssh.add_argument("run_id", nargs="?", default="latest", help="RUN_ID (default: latest)")
+    ssh.add_argument("-d", "--deployment", type=deployment_selection, metavar="ID|START,END",
+                     help="One deployed lab or inclusive range (comma or colon)")
+    ssh.add_argument("-o", "--output", type=Path, help="Write SSH config here (default: stdout)")
 
     # Show every command's flags in top-level --help, without duplicating descriptions.
     overview = [
@@ -159,11 +163,17 @@ def main(argv: Sequence[str] | None = None, root: Path = api.ROOT) -> int:
     elif args.action == "resume":
         api.resume(args.run_id, root=root, debug=args.debug)
     elif args.action in ("shelve", "unshelve"):
-        if args.no_lock and args.deployment is None:
-            parser.error("--no-lock requires --deployment")
         getattr(api, args.action)(
-            args.run_id, deployment=args.deployment, root=root, no_lock=args.no_lock,
+            args.run_id, deployment=args.deployment, root=root,
+            parallel_copies=args.parallel_copies,
         )
+    elif args.action == "ssh-config":
+        config = api.ssh_config(args.run_id, deployment=args.deployment, root=root)
+        if args.output is not None:
+            args.output.write_text(config)
+            args.output.chmod(0o600)
+        else:
+            print(config, end="")
     elif args.action == "destroy":
         saved_run = args.target == "latest" or args.target.startswith("run-")
         if saved_run and (args.copies is not None or args.prefix != "lab"):
@@ -174,10 +184,10 @@ def main(argv: Sequence[str] | None = None, root: Path = api.ROOT) -> int:
             parser.error("Destroying a scenario requires --copies")
         target = args.target
         if saved_run:
-            directory, job, selected = api.select_deployments(target, args.deployment, root=root)
-            target = directory.name  # Pin latest before execution.
-            names = [name for name in selected if name not in job.get("destroyed_deployments", [])
-                     and not job.get("destroyed")]
+            targets = api.resolve_deployments(target, args.deployment, root=root)
+            names = [name for name, (directory, job) in targets.items()
+                     if api.deployment_status(directory, job, name, root=root) != "destroyed"]
+            # Resolve before calling destroy; it will locate the same records again.
         else:
             names = [f"{args.prefix}-{n:03d}" for n in range(1, args.copies + 1)]
         print(f"Destroy {len(names)} deployment(s) from {target}:")

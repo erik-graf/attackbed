@@ -145,7 +145,7 @@ class LoggingTests(unittest.TestCase):
                 process.wait.return_value = 1
                 with redirect_stderr(StringIO()) as err, redirect_stdout(StringIO()):
                     result = deploy.run_deployments(root, ["bootstrap"], ["lab-001"], "plan", run_dir=run_dir)
-            log = (run_dir / "logs/plan.log").read_text()
+            log = (run_dir / "deployments/lab-001/logs/plan.log").read_text()
 
         self.assertEqual(result, 1)
         self.assertIn("Error: failure", err.getvalue())
@@ -171,7 +171,7 @@ class LoggingTests(unittest.TestCase):
                     result = max(result, deploy.run_deployments(
                         root, ["bootstrap"], ["lab-001"], "plan", run_dir=run_dir,
                     ))
-            log = (run_dir / "logs/plan.log").read_text()
+            log = (run_dir / "deployments/lab-001/logs/plan.log").read_text()
         self.assertEqual(result, 0)
         self.assertEqual(log.count("[lab-001/bootstrap] current run\n"), 2)
         self.assertEqual(log.count("--- plan "), 2)
