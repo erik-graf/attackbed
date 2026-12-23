@@ -22,7 +22,8 @@ locals {
     for name in local.small_flavor_vars : name => local.settings.default_flavor
   }
 
-  # CLI selects latest, Packer-built or supplied Glance images in runs/<id>/images.json.
+  # CLI selects Packer-built, supplied, or fallback Glance images in runs/<id>/images.json.
+  # Configured image values in tfvars are used directly unless --build or --images is given.
   # It passes the JSON path via ATTACKBED_IMAGES_FILE; Terraform receives image names.
   # The run's images.tfvars is an output artifact, not automatically loaded here.
   image_file    = get_env("ATTACKBED_IMAGES_FILE", "")
@@ -51,8 +52,8 @@ terraform {
   copy_terraform_lock_file = false
 }
 
-# Later maps override earlier ones. CLI image names win over both tfvars files;
-# without a CLI selection, image values from tfvars are kept.
+# Later maps override earlier ones. By default the CLI selects only missing
+# image names; explicit --build/--images selections override both tfvars files.
 inputs = merge(
   local.flavor_defaults,
   local.settings,

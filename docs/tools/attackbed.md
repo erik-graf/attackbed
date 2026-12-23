@@ -54,7 +54,7 @@ Top-level `attackbed --help` lists options for all commands; `attackbed ACTION -
 
 ## Configuration
 
-`config/config.yaml` holds two sections: `scenarios` selects Terragrunt units, and `image_recipes` maps Terraform image variables to Packer directories. The CLI builds each required recipe once, or selects the latest active Glance image by recipe `image_name` prefix. Image variables without a Packer recipe use their Terragrunt defaults.
+`config/config.yaml` holds two sections: `scenarios` selects Terragrunt units, and `image_recipes` maps Terraform image variables to Packer directories. The CLI builds each required recipe once, or, by default, uses image names configured in `terragrunt/terraform.tfvars` and `terragrunt/defaults.tfvars` before falling back to the latest active Glance image matching the Packer recipe `image_name` prefix. `terraform.tfvars` overrides `defaults.tfvars`; the CLI only searches Glance for image variables missing from both files. Explicit `--build` and `--images` select images independently of tfvars and override their image values. Image variables without a Packer recipe always use Terragrunt settings.
 
 Set shared Packer options in ignored `packer/defaults.json` (copy `defaults.json.example`). Merge order: `packer/RECIPE/default.json.example` → `packer/defaults.json` → optional ignored `packer/RECIPE/default.json`. The recipe override wins; common settings include build network, floating IP pool, and build flavor. Direct Packer invocations do not use this merge.
 
